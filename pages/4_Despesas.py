@@ -1,5 +1,6 @@
 import streamlit as st
 
+import rascunhos
 from auth import botao_logout, exigir_login
 from branding import aplicar_logo
 from db import run_query, transacao
@@ -70,6 +71,22 @@ def _campos_pagamento(chave, data_padrao, rotulo_conta="Paga com (conta ou caixa
 # Registrar despesa (à vista ou parcelada)
 # ------------------------------------------------------------
 st.subheader("Registrar despesa")
+
+# rascunho salvo automaticamente: se a internet cair e a página recarregar, o que
+# já tinha sido preenchido volta
+rasc_desp = rascunhos.restaurar("despesa")
+if rasc_desp:
+    if rasc_desp.get("conta") in opcoes_conta:
+        st.session_state[f"desp_cat_{versao}"] = rasc_desp["conta"]
+    if rasc_desp.get("valor"):
+        st.session_state[f"desp_valor_{versao}"] = float(rasc_desp["valor"])
+    if rasc_desp.get("descricao"):
+        st.session_state[f"desp_desc_{versao}"] = rasc_desp["descricao"]
+    st.session_state[f"desp_parcelar_{versao}"] = bool(rasc_desp.get("parcelar"))
+    if rasc_desp.get("data"):
+        st.session_state[f"desp_data_{versao}"] = rascunhos.para_data(rasc_desp["data"], hoje)
+    if rasc_desp.get("status") in ("pago", "pendente"):
+        st.session_state[f"desp_status_{versao}"] = rasc_desp["status"]
 col1, col2 = st.columns(2)
 nome_categoria = col1.selectbox(
     "Conta (plano de contas)*", options=list(opcoes_conta), index=None,
@@ -77,7 +94,7 @@ nome_categoria = col1.selectbox(
     help="Contas analíticas dos grupos Despesa e Custo do plano de contas (Cadastros → Plano de contas).",
 )
 valor = col2.number_input(
-    "Valor total (R$)*", min_value=0.0, step=1.0, format="%.2f", key=f"desp_valor_{versao}"
+    "Valor total (R$)*", min_value=0.0, step=0.01, format="%.2f", key=f"desp_valor_{versao}"
 )
 descricao = st.text_input("Descrição (opcional)", key=f"desp_desc_{versao}")
 parcelar = st.checkbox(
@@ -91,7 +108,10 @@ conta_pag, data_pag, erro_pag = None, None, None
 primeira_paga = False
 if not parcelar:
     col3, col4 = st.columns(2)
-    data_despesa = col3.date_input("Data / vencimento*", value=hoje, format="DD/MM/YYYY", key=f"desp_data_{versao}")
+    data_despesa = col3.date_input(
+        "Data / vencimento*", format="DD/MM/YYYY", key=f"desp_data_{versao}",
+        **({} if f"desp_data_{versao}" in st.session_state else {"value": hoje}),
+    )
     status_pagamento = col4.selectbox("Status", ["pago", "pendente"], key=f"desp_status_{versao}")
     if status_pagamento == "pago":
         conta_pag, data_pag, erro_pag = _campos_pagamento(f"desp_pag_{versao}", data_despesa)
@@ -120,6 +140,22 @@ else:
             f"desp_pag1_{versao}", parcelas[0]["data_vencimento"], "1ª parcela paga com (conta ou caixa)*"
         )
 
+rascunhos.salvar(
+    "despesa",
+    {
+        "conta": nome_categoria,
+        "valor": valor,
+        "descricao": descricao,
+        "parcelar": parcelar,
+        "data": None if parcelar else data_despesa,
+        "status": None if parcelar else status_pagamento,
+    },
+    vazio=nome_categoria is None and valor <= 0 and not descricao.strip(),
+)
+rascunhos.aviso(
+    "despesa", ao_descartar=lambda: st.session_state.__setitem__("despesa_versao", versao + 1)
+)
+
 if erro_pag and (status_pagamento == "pago" if not parcelar else primeira_paga):
     st.caption(f"⚠ {erro_pag}")
 if st.button(
@@ -141,6 +177,7 @@ if st.button(
             fetch=False,
         )
         st.session_state["despesa_sucesso"] = f"Despesa de {brl(valor)} registrada."
+        rascunhos.apagar("despesa")
         st.session_state["despesa_versao"] = versao + 1
         st.rerun()
     else:
@@ -176,6 +213,7 @@ if st.button(
                 f"Despesa de {brl(valor)} registrada em {len(parcelas)} parcelas "
                 f"(1ª vence em {fmt_data(parcelas[0]['data_vencimento'])})."
             )
+            rascunhos.apagar("despesa")
             st.session_state["despesa_versao"] = versao + 1
             st.rerun()
 
@@ -265,7 +303,7 @@ if pendentes:
             else:
                 valor_pago = st.number_input(
                     "Valor pago agora (R$)", min_value=0.01, max_value=round(valor_total_desp - 0.01, 2),
-                    value=round(valor_total_desp / 2, 2), step=1.0, format="%.2f",
+                    value=round(valor_total_desp / 2, 2), step=0.01, format="%.2f",
                     key=f"desp_parcial_valor_{versao}_{alvo['id']}",
                 )
                 mudar_venc = st.checkbox(

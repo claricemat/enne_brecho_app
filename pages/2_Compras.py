@@ -3,6 +3,7 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 
+import rascunhos
 from db import run_query, transacao
 from branding import aplicar_logo
 from auth import exigir_login, botao_logout
@@ -67,6 +68,44 @@ def _limpar_itens_avaliacao(df, tipo_padrao):
     limpo["marca"] = limpo["marca"].fillna("")
     limpo["observacao"] = limpo["observacao"].fillna("")
     return limpo
+
+
+COLUNAS_COMPRA = ["descricao", "marca", "tipo_peca", "tamanho", "preco_venda", "preco_custo"]
+COLUNAS_AVALIACAO = [
+    "descricao", "marca", "tipo_peca", "tamanho", "aprovada", "valor_a_vista", "valor_parcelado", "observacao",
+]
+
+
+def _df_do_rascunho(linhas, colunas, tipo_padrao):
+    """Linhas salvas no rascunho -> DataFrame pronto pro data_editor."""
+    df = rascunhos.lista_para_df(linhas, colunas)
+    for col in ("descricao", "marca", "tamanho", "observacao"):
+        if col in df:
+            df[col] = df[col].fillna("").astype(str)
+    for col in ("preco_venda", "preco_custo", "valor_a_vista", "valor_parcelado"):
+        if col in df:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0).astype(float)
+    if "aprovada" in df:
+        df["aprovada"] = df["aprovada"].fillna(False).astype(bool)
+    if "tipo_peca" in df:
+        df["tipo_peca"] = df["tipo_peca"].where(df["tipo_peca"].isin(nomes_tipo_peca), tipo_padrao)
+    return df
+
+
+def _sem_descricao(linhas):
+    return not any(str(l.get("descricao") or "").strip() for l in linhas)
+
+
+def _config_para_estado(prefixo, config):
+    """Põe as condições das propostas salvas no rascunho nos campos de _bloco_propostas."""
+    st.session_state[f"{prefixo}_envia_av"] = bool(config.get("envia_a_vista", True))
+    st.session_state[f"{prefixo}_envia_pa"] = bool(config.get("envia_parcelada", True))
+    if config.get("parcelada_qtd") is not None:
+        st.session_state[f"{prefixo}_qtd"] = int(config["parcelada_qtd"])
+    if config.get("parcelada_primeira_dias_uteis") is not None:
+        st.session_state[f"{prefixo}_dias"] = int(config["parcelada_primeira_dias_uteis"])
+    if config.get("parcelada_intervalo") in INTERVALO_POR_CODIGO:
+        st.session_state[f"{prefixo}_intervalo"] = INTERVALO_POR_CODIGO[config["parcelada_intervalo"]]
 
 
 def _marca_limpa(valor):
@@ -142,17 +181,23 @@ def _config_colunas_avaliacao():
         "tamanho": st.column_config.TextColumn("Tamanho"),
         "aprovada": st.column_config.CheckboxColumn("Aprovada?"),
         "valor_a_vista": st.column_config.NumberColumn(
-            "Valor à vista (R$)", min_value=0.0, step=1.0,
+            "Valor à vista (R$)", min_value=0.0, step=0.01, format="%.2f",
             help=f"Valor da peça na proposta à vista (pagamento em até {PRAZO_A_VISTA_DIAS} dias). "
                  "Deixe 0 se não for enviar a proposta à vista.",
         ),
         "valor_parcelado": st.column_config.NumberColumn(
-            "Valor parcelado (R$)", min_value=0.0, step=1.0,
+            "Valor parcelado (R$)", min_value=0.0, step=0.01, format="%.2f",
             help="Valor total da peça na proposta parcelada (somando todas as parcelas). "
                  "Deixe 0 se não for enviar a proposta parcelada.",
         ),
         "observacao": st.column_config.TextColumn("Observação"),
     }
+
+
+def _padrao(chave, **valor):
+    """Valor inicial do campo, só quando ele ainda não tem valor na sessão (ex.:
+    veio de um rascunho). Passar os dois faz o Streamlit mostrar um aviso."""
+    return {} if chave in st.session_state else valor
 
 
 def _bloco_propostas(prefixo, atual=None):
@@ -169,9 +214,12 @@ def _bloco_propostas(prefixo, atual=None):
     col_av, col_pa = st.columns(2)
     envia_a_vista = col_av.checkbox(
         f"Proposta à vista (pagamento em até {PRAZO_A_VISTA_DIAS} dias)",
-        value=atual["envia_a_vista"], key=f"{prefixo}_envia_av",
+        key=f"{prefixo}_envia_av", **_padrao(f"{prefixo}_envia_av", value=atual["envia_a_vista"]),
     )
-    envia_parcelada = col_pa.checkbox("Proposta parcelada", value=atual["envia_parcelada"], key=f"{prefixo}_envia_pa")
+    envia_parcelada = col_pa.checkbox(
+        "Proposta parcelada", key=f"{prefixo}_envia_pa",
+        **_padrao(f"{prefixo}_envia_pa", value=atual["envia_parcelada"]),
+    )
 
     config = {
         "envia_a_vista": envia_a_vista,
@@ -184,17 +232,21 @@ def _bloco_propostas(prefixo, atual=None):
         c1, c2, c3 = st.columns(3)
         config["parcelada_qtd"] = int(c1.number_input(
             "Número de parcelas", min_value=1, max_value=24, step=1,
-            value=int(atual["parcelada_qtd"]), key=f"{prefixo}_qtd",
+            key=f"{prefixo}_qtd", **_padrao(f"{prefixo}_qtd", value=int(atual["parcelada_qtd"])),
         ))
         config["parcelada_primeira_dias_uteis"] = int(c2.number_input(
             "1ª parcela em (dias úteis após o aceite)", min_value=0, max_value=120, step=1,
-            value=int(atual["parcelada_primeira_dias_uteis"]), key=f"{prefixo}_dias",
+            key=f"{prefixo}_dias",
+            **_padrao(f"{prefixo}_dias", value=int(atual["parcelada_primeira_dias_uteis"])),
         ))
         rotulos_intervalo = list(INTERVALO_POR_CODIGO.values())
         escolhido = c3.selectbox(
             "Intervalo entre parcelas", rotulos_intervalo,
-            index=rotulos_intervalo.index(INTERVALO_POR_CODIGO[atual["parcelada_intervalo"]]),
             key=f"{prefixo}_intervalo", disabled=config["parcelada_qtd"] == 1,
+            **_padrao(
+                f"{prefixo}_intervalo",
+                index=rotulos_intervalo.index(INTERVALO_POR_CODIGO[atual["parcelada_intervalo"]]),
+            ),
         )
         config["parcelada_intervalo"] = CODIGO_POR_INTERVALO[escolhido]
 
@@ -233,29 +285,48 @@ aba_compra, aba_avaliacao, aba_pagar, aba_pagamentos = st.tabs(
 # ================================================================
 with aba_compra:
     opcoes_tipo_compra = {t["nome"]: t for t in tipos_compra}
+    fornecedoras = run_query("SELECT id, nome FROM fornecedora ORDER BY nome")
+    opcoes_fornecedora = {f["nome"]: f["id"] for f in fornecedoras} if fornecedoras else {}
+    versao_compra = st.session_state.setdefault("compra_version", 0)
+
+    # ---- rascunho salvo automaticamente (volta se a página recarregar) ----
+    rasc_compra = rascunhos.restaurar("compra")
+    if rasc_compra:
+        if rasc_compra.get("tipo_compra") in opcoes_tipo_compra:
+            st.session_state["tipo_compra_sel"] = rasc_compra["tipo_compra"]
+        if rasc_compra.get("fornecedora") in opcoes_fornecedora:
+            st.session_state["compra_forn"] = rasc_compra["fornecedora"]
+            st.session_state["compra_forn_opc"] = rasc_compra["fornecedora"]
+        if rasc_compra.get("data"):
+            st.session_state["compra_data"] = rascunhos.para_data(rasc_compra["data"], hoje_brasil())
+        # avaliação/proposta só dá pra escolher depois de carregar as opções (mais abaixo)
+        st.session_state["_compra_rasc"] = rasc_compra
+
     nome_tipo_compra = st.selectbox(
         "Tipo de compra", options=list(opcoes_tipo_compra.keys()), key="tipo_compra_sel"
     )
     tipo_selecionado = opcoes_tipo_compra[nome_tipo_compra]
 
-    fornecedoras = run_query("SELECT id, nome FROM fornecedora ORDER BY nome")
-    opcoes_fornecedora = {f["nome"]: f["id"] for f in fornecedoras} if fornecedoras else {}
-
     fornecedora_id = None
+    nome_fornecedora = None
     if tipo_selecionado["requer_fornecedora"]:
         if not opcoes_fornecedora:
             st.warning("Esse tipo de compra exige uma fornecedora. Cadastre uma antes de continuar.")
             st.stop()
-        nome_fornecedora = st.selectbox("Fornecedora", options=list(opcoes_fornecedora.keys()))
+        nome_fornecedora = st.selectbox(
+            "Fornecedora", options=list(opcoes_fornecedora.keys()), key="compra_forn"
+        )
         fornecedora_id = opcoes_fornecedora[nome_fornecedora]
     else:
         opcoes_com_vazio = ["— nenhuma —"] + list(opcoes_fornecedora.keys())
-        nome_fornecedora = st.selectbox("Fornecedora (opcional)", options=opcoes_com_vazio)
+        nome_fornecedora = st.selectbox(
+            "Fornecedora (opcional)", options=opcoes_com_vazio, key="compra_forn_opc"
+        )
         if nome_fornecedora != "— nenhuma —":
             fornecedora_id = opcoes_fornecedora[nome_fornecedora]
 
     # ---- propostas em aberto dessa fornecedora ----
-    versao_compra = st.session_state.setdefault("compra_version", 0)
+    rasc_pendente = st.session_state.get("_compra_rasc")
     avaliacao_selecionada_id = None
     proposta_escolhida = None  # 'a_vista' ou 'parcelada' (só quando usa uma avaliação)
     config_proposta = None     # condições da avaliação escolhida (parcelas etc.)
@@ -304,9 +375,17 @@ with aba_compra:
                     f"{p['aprovadas']} peça(s) — " + " · ".join(totais)
                 )
                 opcoes_proposta[rotulo] = p["id"]
+            chave_proposta = f"compra_aval_sel_{versao_compra}_{fornecedora_id}"
+            if rasc_pendente and rasc_pendente.get("avaliacao_id"):
+                rotulo_rasc = next(
+                    (r for r, i in opcoes_proposta.items() if i == rasc_pendente["avaliacao_id"]), None
+                )
+                if rotulo_rasc:
+                    st.session_state[chave_proposta] = rotulo_rasc
             escolha_proposta = st.selectbox(
                 "Usar avaliação em aberto dessa fornecedora (opcional)",
                 options=list(opcoes_proposta.keys()),
+                key=chave_proposta,
             )
             avaliacao_selecionada_id = opcoes_proposta[escolha_proposta]
 
@@ -320,6 +399,12 @@ with aba_compra:
                         f"{rotulo_parcelada(config_proposta)} — "
                         f"{descricao_parcelada(config_proposta['total_parcelado'], config_proposta)}"
                     ] = "parcelada"
+                if rasc_pendente and rasc_pendente.get("avaliacao_id") == avaliacao_selecionada_id:
+                    rotulo_prazo = next(
+                        (r for r, c in opcoes_prazo.items() if c == rasc_pendente.get("proposta")), None
+                    )
+                    if rotulo_prazo:
+                        st.session_state[f"proposta_aceita_{avaliacao_selecionada_id}"] = rotulo_prazo
                 escolha_prazo = st.radio(
                     "Proposta aceita pela fornecedora",
                     options=list(opcoes_prazo.keys()),
@@ -358,7 +443,29 @@ with aba_compra:
                     "falta só definir o preço de venda de cada uma."
                 )
 
-    data_aceite = st.date_input("Data da compra", value=hoje_brasil(), format="DD/MM/YYYY")
+    # rascunho: as peças salvas substituem as iniciais se for a mesma avaliação/proposta
+    rasc_pendente = st.session_state.pop("_compra_rasc", None)
+    if rasc_pendente and rasc_pendente.get("avaliacao_id") == avaliacao_selecionada_id and (
+        rasc_pendente.get("proposta") == proposta_escolhida
+    ):
+        itens_iniciais = _df_do_rascunho(rasc_pendente.get("itens"), COLUNAS_COMPRA, nomes_tipo_peca[0])
+        if itens_iniciais.empty:
+            itens_iniciais = _df_do_rascunho(
+                [{"descricao": "", "tipo_peca": nomes_tipo_peca[0]}], COLUNAS_COMPRA, nomes_tipo_peca[0]
+            )
+        st.session_state["_compra_itens_rasc"] = {
+            "ctx": [avaliacao_selecionada_id, proposta_escolhida], "df": itens_iniciais,
+        }
+    itens_rasc = st.session_state.get("_compra_itens_rasc")
+    if itens_rasc:
+        if itens_rasc["ctx"] == [avaliacao_selecionada_id, proposta_escolhida]:
+            itens_iniciais = itens_rasc["df"]
+        else:
+            st.session_state.pop("_compra_itens_rasc", None)
+
+    data_aceite = st.date_input(
+        "Data da compra", format="DD/MM/YYYY", key="compra_data", **_padrao("compra_data", value=hoje_brasil())
+    )
 
     # vencimento sugerido pela proposta ou pelo tipo de compra (vira o 1º vencimento)
     if proposta_escolhida == "a_vista":
@@ -386,12 +493,28 @@ with aba_compra:
         column_config={
             "marca": st.column_config.TextColumn("Marca"),
             "tipo_peca": st.column_config.SelectboxColumn("Tipo de peça", options=nomes_tipo_peca),
-            "preco_venda": st.column_config.NumberColumn("Preço de venda (R$)", min_value=0.0, step=1.0),
-            "preco_custo": st.column_config.NumberColumn("Custo pago (R$)", min_value=0.0, step=1.0),
+            "preco_venda": st.column_config.NumberColumn("Preço de venda (R$)", min_value=0.0, step=0.01, format="%.2f"),
+            "preco_custo": st.column_config.NumberColumn("Custo pago (R$)", min_value=0.0, step=0.01, format="%.2f"),
         },
     )
 
     itens_validos = itens[(itens["descricao"].str.strip() != "") & (itens["preco_venda"] > 0)]
+
+    dados_rasc_compra = {
+        "tipo_compra": nome_tipo_compra,
+        "fornecedora": nome_fornecedora if fornecedora_id else None,
+        "avaliacao_id": avaliacao_selecionada_id,
+        "proposta": proposta_escolhida,
+        "data": data_aceite,
+        "itens": rascunhos.df_para_lista(itens),
+    }
+    rascunhos.salvar("compra", dados_rasc_compra, vazio=_sem_descricao(dados_rasc_compra["itens"]))
+
+    def _limpar_compra():
+        st.session_state.pop("_compra_itens_rasc", None)
+        st.session_state.compra_version += 1
+
+    rascunhos.aviso("compra", ao_descartar=_limpar_compra)
 
     valor_total = 0.0
     if not itens_validos.empty:
@@ -549,6 +672,8 @@ with aba_compra:
                 f"Compra #{compra_id} registrada com {len(itens_validos)} peça(s), "
                 f"total {brl(valor_total)}" + pagamento_txt
             )
+            rascunhos.apagar("compra")
+            st.session_state.pop("_compra_itens_rasc", None)
             st.session_state.compra_version += 1
             st.rerun()
 
@@ -684,7 +809,7 @@ with aba_compra:
                             "tamanho": st.column_config.TextColumn("Tamanho"),
                             "preco_custo": st.column_config.NumberColumn("Custo pago (R$)", format="%.2f"),
                             "preco_venda": st.column_config.NumberColumn(
-                                "Preço de venda (R$)", min_value=0.0, step=1.0, format="%.2f", required=True,
+                                "Preço de venda (R$)", min_value=0.0, step=0.01, format="%.2f", required=True,
                             ),
                         },
                     )
@@ -810,6 +935,24 @@ with aba_avaliacao:
     else:
         opcoes_fornecedora_aval = {f["nome"]: f["id"] for f in fornecedoras_aval}
 
+        # ---- rascunhos salvos automaticamente (voltam se a página recarregar) ----
+        rasc_edicao = rascunhos.restaurar("avaliacao_edicao")
+        if rasc_edicao and rasc_edicao.get("id"):
+            situacao = run_query("SELECT status FROM avaliacao WHERE id = %s", (rasc_edicao["id"],))
+            if situacao and situacao[0]["status"] == "pendente":
+                st.session_state.editando_avaliacao_id = rasc_edicao["id"]
+                st.session_state["_aval_edicao_rasc"] = rasc_edicao
+            else:
+                rascunhos.apagar("avaliacao_edicao")
+        rasc_nova = rascunhos.restaurar("avaliacao")
+        if rasc_nova:
+            st.session_state["_aval_nova_rasc"] = rasc_nova
+
+        def _sair_da_edicao():
+            st.session_state.editando_avaliacao_id = None
+            st.session_state.pop("_aval_edicao_df", None)
+            rascunhos.apagar("avaliacao_edicao")
+
         # ---------------------------------------------------------
         # Modo edição — só pra avaliações ainda pendentes
         # ---------------------------------------------------------
@@ -827,11 +970,23 @@ with aba_avaliacao:
             )
             if not aval_atual or aval_atual[0]["status"] != "pendente":
                 st.warning("Essa avaliação não está mais pendente — não dá mais pra editar.")
-                st.session_state.editando_avaliacao_id = None
+                _sair_da_edicao()
                 st.rerun()
             aval_atual = aval_atual[0]
 
             st.subheader(f"Editando avaliação #{aval_id_edicao}")
+
+            rasc_ed = st.session_state.pop("_aval_edicao_rasc", None)
+            if rasc_ed and rasc_ed.get("id") == aval_id_edicao:
+                if rasc_ed.get("fornecedora") in opcoes_fornecedora_aval:
+                    st.session_state["fornecedora_edicao"] = rasc_ed["fornecedora"]
+                if rasc_ed.get("data"):
+                    st.session_state["data_edicao"] = rascunhos.para_data(rasc_ed["data"], aval_atual["data_avaliacao"])
+                _config_para_estado(f"prop_edicao_{aval_id_edicao}", rasc_ed.get("config") or {})
+                st.session_state["_aval_edicao_df"] = {
+                    "id": aval_id_edicao,
+                    "df": _df_do_rascunho(rasc_ed.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca[0]),
+                }
 
             nomes_fornecedora_lista = list(opcoes_fornecedora_aval.keys())
             indice_fornecedora = (
@@ -840,10 +995,12 @@ with aba_avaliacao:
                 else 0
             )
             nome_fornecedora_edicao = st.selectbox(
-                "Fornecedora", options=nomes_fornecedora_lista, index=indice_fornecedora, key="fornecedora_edicao"
+                "Fornecedora", options=nomes_fornecedora_lista, key="fornecedora_edicao",
+                **_padrao("fornecedora_edicao", index=indice_fornecedora),
             )
             data_avaliacao_edicao = st.date_input(
-                "Data da avaliação", value=aval_atual["data_avaliacao"], key="data_edicao"
+                "Data da avaliação", key="data_edicao",
+                **_padrao("data_edicao", value=aval_atual["data_avaliacao"]),
             )
 
             itens_atuais = run_query(
@@ -872,6 +1029,9 @@ with aba_avaliacao:
                     for i in itens_atuais
                 ]
             )
+            df_rasc_edicao = st.session_state.get("_aval_edicao_df")
+            if df_rasc_edicao and df_rasc_edicao["id"] == aval_id_edicao:
+                df_edicao = df_rasc_edicao["df"]
 
             config_edicao, erro_config_edicao = _bloco_propostas(f"prop_edicao_{aval_id_edicao}", aval_atual)
             if erro_config_edicao:
@@ -885,6 +1045,16 @@ with aba_avaliacao:
                 column_config=_config_colunas_avaliacao(),
             )
             itens_editados_limpos = _limpar_itens_avaliacao(itens_editados, nomes_tipo_peca[0])
+
+            dados_rasc_edicao = {
+                "id": aval_id_edicao,
+                "fornecedora": nome_fornecedora_edicao,
+                "data": data_avaliacao_edicao,
+                "config": config_edicao,
+                "itens": rascunhos.df_para_lista(itens_editados),
+            }
+            rascunhos.salvar("avaliacao_edicao", dados_rasc_edicao)
+            rascunhos.aviso("avaliacao_edicao", ao_descartar=_sair_da_edicao)
             sem_valor_edicao = _aprovadas_sem_valor(itens_editados_limpos, config_edicao)
             if sem_valor_edicao and not erro_config_edicao:
                 st.warning(
@@ -907,6 +1077,7 @@ with aba_avaliacao:
                     itens_para_pdf = _salvar_itens_avaliacao(
                         executar, aval_id_edicao, itens_editados_limpos, tipo_peca_por_nome, config_edicao
                     )
+                rascunhos.registrado("avaliacao_edicao", dados_rasc_edicao)
                 st.success(f"Avaliação #{aval_id_edicao} atualizada.")
                 pdf_bytes = gerar_pdf_avaliacao(
                     nome_fornecedora_edicao, data_avaliacao_edicao, itens_para_pdf, config_edicao
@@ -919,43 +1090,61 @@ with aba_avaliacao:
                     key=f"pdf_pos_edicao_{aval_id_edicao}",
                 )
                 if st.button("Concluir edição"):
-                    st.session_state.editando_avaliacao_id = None
+                    _sair_da_edicao()
                     st.rerun()
             if col_cancelar.button("Cancelar edição"):
-                st.session_state.editando_avaliacao_id = None
+                _sair_da_edicao()
                 st.rerun()
 
         # ---------------------------------------------------------
         # Modo criação — só aparece quando não está editando
         # ---------------------------------------------------------
         else:
+            if "avaliacao_version" not in st.session_state:
+                st.session_state.avaliacao_version = 0
+
+            rasc_nv = st.session_state.pop("_aval_nova_rasc", None)
+            if rasc_nv:
+                if rasc_nv.get("fornecedora") in opcoes_fornecedora_aval:
+                    st.session_state["fornecedora_aval_sel"] = rasc_nv["fornecedora"]
+                if rasc_nv.get("data"):
+                    st.session_state["data_aval"] = rascunhos.para_data(rasc_nv["data"], hoje_brasil())
+                _config_para_estado(f"prop_nova_{st.session_state.avaliacao_version}", rasc_nv.get("config") or {})
+                st.session_state["_aval_nova_df"] = {
+                    "versao": st.session_state.avaliacao_version,
+                    "df": _df_do_rascunho(rasc_nv.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca[0]),
+                }
+
             nome_fornecedora_aval = st.selectbox(
                 "Fornecedora", options=list(opcoes_fornecedora_aval.keys()), key="fornecedora_aval_sel"
             )
-            data_avaliacao = st.date_input("Data da avaliação", value=hoje_brasil(), key="data_aval")
-
-            if "avaliacao_version" not in st.session_state:
-                st.session_state.avaliacao_version = 0
+            data_avaliacao = st.date_input(
+                "Data da avaliação", key="data_aval", **_padrao("data_aval", value=hoje_brasil())
+            )
 
             config_nova, erro_config_nova = _bloco_propostas(f"prop_nova_{st.session_state.avaliacao_version}")
             if erro_config_nova:
                 st.error(erro_config_nova)
 
+            df_nova = pd.DataFrame(
+                [
+                    {
+                        "descricao": "",
+                        "marca": "",
+                        "tipo_peca": nomes_tipo_peca[0],
+                        "tamanho": "",
+                        "aprovada": False,
+                        "valor_a_vista": 0.0,
+                        "valor_parcelado": 0.0,
+                        "observacao": "",
+                    }
+                ]
+            )
+            df_rasc_nova = st.session_state.get("_aval_nova_df")
+            if df_rasc_nova and df_rasc_nova["versao"] == st.session_state.avaliacao_version and not df_rasc_nova["df"].empty:
+                df_nova = df_rasc_nova["df"]
             itens_avaliacao = st.data_editor(
-                pd.DataFrame(
-                    [
-                        {
-                            "descricao": "",
-                            "marca": "",
-                            "tipo_peca": nomes_tipo_peca[0],
-                            "tamanho": "",
-                            "aprovada": False,
-                            "valor_a_vista": 0.0,
-                            "valor_parcelado": 0.0,
-                            "observacao": "",
-                        }
-                    ]
-                ),
+                df_nova,
                 num_rows="dynamic",
                 use_container_width=True,
                 key=f"editor_avaliacao_{st.session_state.avaliacao_version}",
@@ -968,6 +1157,20 @@ with aba_avaliacao:
             )
 
             itens_aval_validos = _limpar_itens_avaliacao(itens_avaliacao, nomes_tipo_peca[0])
+
+            dados_rasc_nova = {
+                "fornecedora": nome_fornecedora_aval,
+                "data": data_avaliacao,
+                "config": config_nova,
+                "itens": rascunhos.df_para_lista(itens_avaliacao),
+            }
+            rascunhos.salvar("avaliacao", dados_rasc_nova, vazio=_sem_descricao(dados_rasc_nova["itens"]))
+
+            def _limpar_avaliacao_nova():
+                st.session_state.pop("_aval_nova_df", None)
+                st.session_state.avaliacao_version += 1
+
+            rascunhos.aviso("avaliacao", ao_descartar=_limpar_avaliacao_nova)
             sem_valor = _aprovadas_sem_valor(itens_aval_validos, config_nova)
             if sem_valor and not erro_config_nova:
                 st.warning(
@@ -993,6 +1196,7 @@ with aba_avaliacao:
                         executar, avaliacao_id, itens_aval_validos, tipo_peca_por_nome, config_nova
                     )
 
+                rascunhos.registrado("avaliacao", dados_rasc_nova)
                 st.success(f"Avaliação #{avaliacao_id} salva com {len(itens_aval_validos)} peça(s).")
 
                 pdf_bytes = gerar_pdf_avaliacao(nome_fornecedora_aval, data_avaliacao, itens_para_pdf, config_nova)
@@ -1113,7 +1317,7 @@ with aba_avaliacao:
                     ):
                         if excluir_avaliacao(aval_selecionada["id"]):
                             if st.session_state.get("editando_avaliacao_id") == aval_selecionada["id"]:
-                                st.session_state.editando_avaliacao_id = None
+                                _sair_da_edicao()
                             st.session_state["aval_excluida"] = f"Avaliação #{aval_selecionada['id']} excluída."
                         else:
                             st.session_state["aval_excluida"] = (

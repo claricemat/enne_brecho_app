@@ -176,7 +176,7 @@ def editor_parcelas(total, data_minima, chave, quantidade_padrao=1, vencimento_p
                     "Vencimento", format="DD/MM/YYYY", min_value=data_minima, required=True
                 ),
                 "valor": st.column_config.NumberColumn(
-                    "Valor (R$)", min_value=0.0, step=1.0, format="%.2f", required=True
+                    "Valor (R$)", min_value=0.0, step=0.01, format="%.2f", required=True
                 ),
             },
         )

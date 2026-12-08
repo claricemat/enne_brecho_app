@@ -48,8 +48,9 @@
 - `pdf_avaliacao.py` — PDF com as duas propostas (A curto prazo / B longo prazo) enviado à fornecedora
 - `prazos_proposta.py` — condições das propostas da avaliação (à vista em até 10 dias; parcelada com nº de parcelas, 1ª em dias úteis e intervalo)
 - `formatacao.py` — valores e datas no padrão brasileiro
+- `rascunhos.py` — salvamento automático do que está sendo digitado (compra, avaliação nova ou em edição, sacola da venda, despesa) na tabela `rascunho`; se a internet cair e a página recarregar, o formulário volta preenchido
 - `db.py` — conexão com o banco; cada consulta usa o horário de Brasília (vendas depois das 21h ficam no dia certo)
-- `migracao_*.sql` — rodar no SQL Editor do Supabase, na ordem em que foram criadas. **Sempre rode o `.sql` novo antes de subir o código novo.** O mais recente é `migracao_financeiro_integrado.sql` (financeiro ligado a vendas, despesas e compras; caixa e balancete)
+- `migracao_*.sql` — rodar no SQL Editor do Supabase, na ordem em que foram criadas. **Sempre rode o `.sql` novo antes de subir o código novo.** O mais recente é `migracao_rascunhos.sql` (tabela dos rascunhos salvos automaticamente)
 
 ## Deploy no Streamlit Community Cloud
 
