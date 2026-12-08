@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import streamlit as st
 
+import rascunhos
 from db import run_query, transacao
 from branding import aplicar_logo
 from auth import exigir_login, botao_logout
@@ -79,6 +80,11 @@ def _aba_registrar_venda():
     # {código da peça: preço vendido}. Pesquisar outra coisa não tira nada daqui.
     sacola = st.session_state.setdefault("venda_sacola", {})
     versao_sacola = st.session_state.setdefault("venda_sacola_versao", 0)
+    # sacola salva automaticamente: se a internet cair e a página recarregar, ela volta
+    rasc_sacola = rascunhos.restaurar("venda_sacola")
+    if rasc_sacola and not sacola:
+        for pid, preco in (rasc_sacola.get("sacola") or {}).items():
+            sacola[int(pid)] = float(preco)
     produto_por_id = {p["id"]: p for p in produtos}
 
     # peça que saiu do estoque enquanto estava na sacola (ex.: a outra pessoa vendeu)
@@ -149,7 +155,7 @@ def _aba_registrar_venda():
                 "vender": st.column_config.CheckboxColumn("Vender?"),
                 "marca": st.column_config.TextColumn("Marca"),
                 "preco_vendido": st.column_config.NumberColumn(
-                    "Preço vendido (R$)", min_value=0.0, step=1.0
+                    "Preço vendido (R$)", min_value=0.0, step=0.01, format="%.2f"
                 ),
             },
         )
@@ -190,7 +196,7 @@ def _aba_registrar_venda():
                 "descricao": st.column_config.TextColumn("Descrição"),
                 "marca": st.column_config.TextColumn("Marca"),
                 "tamanho": st.column_config.TextColumn("Tamanho"),
-                "preco_vendido": st.column_config.NumberColumn("Preço vendido (R$)", min_value=0.0, step=1.0),
+                "preco_vendido": st.column_config.NumberColumn("Preço vendido (R$)", min_value=0.0, step=0.01, format="%.2f"),
             },
         )
         nova_sacola = {
@@ -205,6 +211,16 @@ def _aba_registrar_venda():
             st.session_state["venda_sacola"] = nova_sacola
             st.session_state["venda_sacola_versao"] = versao_sacola + 1
             st.rerun()
+
+    rascunhos.salvar(
+        "venda_sacola", {"sacola": {str(pid): preco for pid, preco in sacola.items()}}, vazio=not sacola
+    )
+
+    def _esvaziar_sacola():
+        st.session_state["venda_sacola"] = {}
+        st.session_state["venda_sacola_versao"] = versao_sacola + 1
+
+    rascunhos.aviso("venda_sacola", ao_descartar=_esvaziar_sacola)
 
     selecionados = pd.DataFrame(
         [{"id": pid, "preco_vendido": preco} for pid, preco in sacola.items()],
@@ -229,7 +245,7 @@ def _aba_registrar_venda():
     indice_padrao = nomes_receita.index("Venda de peças") if "Venda de peças" in nomes_receita else 0
 
     col3, col4 = st.columns(2)
-    desconto = dec(col3.number_input("Desconto (R$)", min_value=0.0, step=1.0, value=0.0, format="%.2f",
+    desconto = dec(col3.number_input("Desconto (R$)", min_value=0.0, step=0.01, value=0.0, format="%.2f",
                                      key=f"venda_desconto_{v}"))
     if nomes_receita:
         nome_receita = col4.selectbox("Tipo de receita", options=nomes_receita, index=indice_padrao,
@@ -258,7 +274,7 @@ def _aba_registrar_venda():
         forma1 = col_f1.selectbox("Forma 1", FORMAS_VENDA, key=f"venda_forma_{v}", help=ajuda_forma)
         valor1 = dec(col_f1.number_input(
             "Valor na forma 1 (R$)", min_value=0.01, max_value=float(valor_total - dec("0.01")),
-            value=float((valor_total / 2).quantize(dec("0.01"))), step=1.0, format="%.2f",
+            value=float((valor_total / 2).quantize(dec("0.01"))), step=0.01, format="%.2f",
             key=f"venda_valor1_{v}_{valor_total}",
         ))
         forma2 = col_f2.selectbox("Forma 2", FORMAS_VENDA, index=0 if forma1 != FORMAS_VENDA[0] else 1,
@@ -385,6 +401,7 @@ def _aba_registrar_venda():
         )
         st.session_state.venda_version += 1
         st.session_state["venda_sacola"] = {}
+        rascunhos.apagar("venda_sacola")
         st.rerun()
 
 
@@ -533,7 +550,7 @@ def _formulario_devolucao(venda_id, itens_venda, versao, hoje):
             "tamanho": st.column_config.TextColumn("Tamanho"),
             "preco_vendido": st.column_config.NumberColumn("Preço vendido (R$)", format="%.2f"),
             "valor_devolver": st.column_config.NumberColumn(
-                "Valor devolvido (R$)", min_value=0.0, step=1.0, format="%.2f",
+                "Valor devolvido (R$)", min_value=0.0, step=0.01, format="%.2f",
                 help="Quanto volta para a cliente por esta peça (0 se for troca sem reembolso).",
             ),
         },
@@ -712,7 +729,7 @@ def _aba_fiado():
         col1, col2, col3 = st.columns(3)
         valor = col1.number_input(
             "Valor pago (R$)", min_value=0.0, max_value=float(g["saldo"]), value=float(g["saldo"]),
-            step=1.0, format="%.2f", key=f"fiado_valor_{versao}_{escolha}",
+            step=0.01, format="%.2f", key=f"fiado_valor_{versao}_{escolha}",
         )
         data_pagto = col2.date_input("Data do pagamento", value=hoje, max_value=hoje, format="DD/MM/YYYY",
                                      key=f"fiado_data_{versao}")

@@ -646,7 +646,7 @@ with aba_caixa:
             col1, col2 = st.columns(2)
             data_man = col1.date_input("Data", value=min(hoje, fim), max_value=hoje, format="DD/MM/YYYY",
                                        key=f"fin_man_data_{versao}")
-            valor_man = col2.number_input("Valor (R$)", min_value=0.0, step=1.0, format="%.2f",
+            valor_man = col2.number_input("Valor (R$)", min_value=0.0, step=0.01, format="%.2f",
                                           key=f"fin_man_valor_{versao}")
             if tipo == "Transferência entre contas":
                 col3, col4 = st.columns(2)

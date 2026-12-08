@@ -625,7 +625,7 @@ def _formulario_pagamento(dados, hoje):
                        help="O restante continua em aberto como uma parcela nova, com o vencimento que você escolher."):
             valor_parcial = _dec(st.number_input(
                 "Valor pago agora (R$)", min_value=0.01, max_value=float(valor_bruto - Decimal("0.01")),
-                value=float((valor_bruto / 2).quantize(Decimal("0.01"))), step=1.0, format="%.2f",
+                value=float((valor_bruto / 2).quantize(Decimal("0.01"))), step=0.01, format="%.2f",
                 key=f"pag_parcial_valor_{chave}",
             ))
             venc_restante = None
@@ -655,7 +655,7 @@ def _formulario_pagamento(dados, hoje):
     desconto = _dec(
         col_desc.number_input(
             "Desconto (R$)", min_value=0.0, max_value=float(valor_bruto), value=0.0,
-            step=1.0, format="%.2f", key=f"pag_desc_{chave}",
+            step=0.01, format="%.2f", key=f"pag_desc_{chave}",
         )
     )
     valor_a_pagar = valor_bruto - desconto
@@ -701,7 +701,7 @@ def _formulario_pagamento(dados, hoje):
                     min_value=0.01,
                     max_value=float(valor_a_pagar - Decimal("0.01")),
                     value=float((valor_a_pagar / 2).quantize(Decimal("0.01"))),
-                    step=1.0, format="%.2f", key=f"pag_valor1_{chave_valor}",
+                    step=0.01, format="%.2f", key=f"pag_valor1_{chave_valor}",
                 )
             )
             r2 = col_b.selectbox(
