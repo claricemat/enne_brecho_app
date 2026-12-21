@@ -852,3 +852,57 @@ def pendencias_balancete(inicio, fim):
          "inicio": inicio, "fim": fim},
     ))[0]["qtd"]
     return {"extrato_qtd": extrato["qtd"], "extrato_valor": extrato["valor"], "sem_conta": sem_conta}
+
+
+# ----------------------------------------------------------------
+# Espelho do extrato (relatório)
+# ----------------------------------------------------------------
+def espelho_extrato(conta_id, inicio, fim):
+    """Extrato bancário importado (OFX) de uma conta, como o banco mostra: saldo
+    anterior e, para cada lançamento, a classificação (conciliação) e o saldo
+    corrente.
+
+    O saldo parte do saldo inicial da conta (Configurações). Se o período começar
+    antes da data do saldo inicial, o saldo é recalculado para trás, para que o
+    saldo corrente continue batendo com o do banco em qualquer data."""
+    conta = run_query(
+        "SELECT id, nome, saldo_inicial, saldo_inicial_data, ofx_banco_id, ofx_conta_id "
+        "FROM conta_financeira WHERE id = %s",
+        (conta_id,),
+    )[0]
+    saldo_anterior = run_query(*_posicional(
+        """
+        SELECT cf.saldo_inicial + COALESCE(SUM(
+                   CASE
+                       WHEN cf.saldo_inicial_data IS NULL THEN
+                           CASE WHEN e.data < %(inicio)s THEN e.valor ELSE 0 END
+                       WHEN e.data >= cf.saldo_inicial_data AND e.data < %(inicio)s THEN e.valor
+                       WHEN e.data >= %(inicio)s AND e.data < cf.saldo_inicial_data THEN -e.valor
+                       ELSE 0
+                   END), 0) AS saldo
+        FROM conta_financeira cf
+        LEFT JOIN extrato_lancamento e ON e.conta_financeira_id = cf.id
+        WHERE cf.id = %(conta)s
+        GROUP BY cf.id
+        """,
+        {"inicio": inicio, "conta": conta_id},
+    ))[0]["saldo"]
+    lancamentos = run_query(
+        """
+        SELECT e.id, e.data, e.descricao, e.valor, e.fitid, e.tipo_ofx, e.plano_conta_id,
+               e.conciliado_em,
+               (SELECT string_agg(m.descricao, ' + ' ORDER BY m.data, m.origem_id)
+                  FROM conciliacao_vinculo c
+                  JOIN movimento_financeiro m ON m.origem = c.origem AND m.origem_id = c.origem_id
+                 WHERE c.extrato_lancamento_id = e.id) AS vinculos
+        FROM extrato_lancamento e
+        WHERE e.conta_financeira_id = %s AND e.data BETWEEN %s AND %s
+        ORDER BY e.data, e.id
+        """,
+        (conta_id, inicio, fim),
+    )
+    saldo = _dec(saldo_anterior)
+    for l in lancamentos:
+        saldo += _dec(l["valor"])
+        l["saldo"] = saldo
+    return {"conta": conta, "saldo_anterior": _dec(saldo_anterior), "lancamentos": lancamentos}
