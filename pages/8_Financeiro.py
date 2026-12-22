@@ -49,8 +49,7 @@ from financeiro import (
     sugestoes_por_descricao,
     ultima_data_extrato,
 )
-from espelho_extrato import gerar_excel as espelho_excel, gerar_pdf as espelho_pdf
-from espelho_extrato import linhas as espelho_linhas, totais as espelho_totais
+from espelho_extrato import tela_espelho
 from formatacao import brl, fmt_data, hoje_brasil
 from ofx_parser import OfxInvalido, ler_ofx, mesma_conta
 from plano import GRUPOS, carregar_contas, rotulo_conta
@@ -87,7 +86,7 @@ aviso = st.session_state.pop("fin_aviso", None)
 if aviso:
     st.warning(aviso)
 
-# ---------------- período (vale para Conciliação, Extrato, Caixa e Balancete) ----------------
+# ---------------- período (vale para Conciliação, Caixa e Balancete) ----------------
 ultima = ultima_data_extrato() or hoje
 primeiro_dia = ultima.replace(day=1)
 ultimo_dia = (primeiro_dia + timedelta(days=32)).replace(day=1) - timedelta(days=1)
@@ -96,7 +95,7 @@ periodo = st.date_input(
     value=(primeiro_dia, ultimo_dia),
     format="DD/MM/YYYY",
     key=f"fin_periodo_{ultima}",
-    help="Começa no mês do último lançamento importado. Vale para todas as abas, menos Importar e Configurações.",
+    help="Começa no mês do último lançamento importado. Vale para Conciliação, Caixa e Balancete (o Extrato tem o seu).",
 )
 periodo_ok = isinstance(periodo, (tuple, list)) and len(periodo) == 2
 inicio, fim = periodo if periodo_ok else (None, None)
@@ -509,75 +508,9 @@ with aba_conc:
 with aba_espelho:
     if not bancos:
         st.warning("Nenhuma conta bancária cadastrada. Cadastre em Cadastros → Contas e caixa.")
-    elif not periodo_ok:
-        st.info("Selecione a data inicial e a final do período.")
     else:
-        st.caption(
-            "O extrato importado do banco (OFX), lançamento por lançamento, com o saldo corrente — para conferir "
-            "com o extrato do internet banking. O saldo parte do saldo inicial da conta (Configurações)."
-        )
-        opcoes_esp = {"Todas as contas": None}
-        opcoes_esp.update({c["nome"]: c["id"] for c in bancos})
-        nome_esp = st.selectbox("Conta bancária", list(opcoes_esp), key="fin_esp_conta")
-        ids_esp = [opcoes_esp[nome_esp]] if opcoes_esp[nome_esp] else [c["id"] for c in bancos]
-        espelhos = [espelho_extrato(i, inicio, fim) for i in ids_esp]
-
-        for esp in espelhos:
-            tot = espelho_totais(esp)
-            if len(espelhos) > 1:
-                st.subheader(esp["conta"]["nome"])
-            c1, c2, c3, c4 = st.columns(4)
-            with c1.container(border=True):
-                st.metric(f"Saldo em {fmt_data(inicio - timedelta(days=1))}", brl(tot["saldo_anterior"]))
-            with c2.container(border=True):
-                st.metric("Entradas", brl(tot["entradas"]))
-            with c3.container(border=True):
-                st.metric("Saídas", brl(-tot["saidas"]))
-            with c4.container(border=True):
-                st.metric(f"Saldo em {fmt_data(fim)}", brl(tot["saldo_final"]))
-            if not esp["lancamentos"]:
-                st.info("Nenhum lançamento do extrato nesse período.")
-                continue
-            tabela_esp = espelho_linhas(esp, inicio, rotulo_por_id_plano)
-            st.dataframe(
-                [
-                    {
-                        "Data": fmt_data(l["Data"]),
-                        "Descrição": l["Descrição"],
-                        "Entrada": brl(l["Entrada"]) if l["Entrada"] is not None else "",
-                        "Saída": brl(l["Saída"]) if l["Saída"] is not None else "",
-                        "Saldo": brl(l["Saldo"]),
-                        "Conciliado com": l["Conciliado com"],
-                    }
-                    for l in tabela_esp
-                ],
-                use_container_width=True,
-                hide_index=True,
-                height=min(38 * (len(tabela_esp) + 1), 600),
-            )
-            if tot["pendentes"]:
-                st.caption(f"{tot['pendentes']} lançamento(s) ainda pendente(s) de conciliação.")
-        sem_saldo_inicial = [c["nome"] for c in todas_contas if c["id"] in ids_esp and not c["saldo_inicial_data"]]
-        if sem_saldo_inicial:
-            st.caption("Saldo inicial ainda não informado (considerado R$ 0,00) em " + ", ".join(sem_saldo_inicial)
-                       + " — informe em Configurações para o saldo bater com o do banco.")
-
-        sufixo = "todas_as_contas" if len(espelhos) > 1 else nome_esp.replace(" ", "_")
-        d1, d2 = st.columns(2)
-        d1.download_button(
-            "Baixar extrato (Excel)",
-            data=espelho_excel(espelhos, inicio, fim, rotulo_por_id_plano),
-            file_name=f"extrato_{sufixo}_{inicio}_a_{fim}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="fin_esp_excel",
-        )
-        d2.download_button(
-            "Baixar extrato (PDF)",
-            data=espelho_pdf(espelhos, inicio, fim, rotulo_por_id_plano, gerado_em=fmt_data(hoje)),
-            file_name=f"extrato_{sufixo}_{inicio}_a_{fim}.pdf",
-            mime="application/pdf",
-            key="fin_esp_pdf",
-        )
+        tela_espelho(bancos, espelho_extrato, (inicio, fim) if periodo_ok else (primeiro_dia, ultimo_dia),
+                     rotulo_por_id_plano, fmt_data(hoje))
 
 
 # ================================================================

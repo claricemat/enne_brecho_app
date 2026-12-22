@@ -185,3 +185,102 @@ def gerar_pdf(espelhos, inicio, fim, rotulo_plano, gerado_em=None):
     doc.build(elementos)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+def gerar_csv(espelhos, inicio, fim, rotulo_plano):
+    """Um CSV só, com a coluna Conta (abre direto no Excel em português: ; e vírgula decimal)."""
+    registros = []
+    for e in espelhos:
+        t = totais(e)
+        for l in linhas(e, inicio, rotulo_plano) + [{
+            "Data": fim, "Descrição": "SALDO FINAL", "Entrada": t["entradas"], "Saída": -t["saidas"],
+            "Saldo": t["saldo_final"], "Conciliado com": "",
+        }]:
+            registros.append({"Conta": e["conta"]["nome"], **l, "Data": fmt_data(l["Data"])})
+    df = pd.DataFrame(registros, columns=["Conta", "Data", "Descrição", "Entrada", "Saída", "Saldo", "Conciliado com"])
+    for col in ("Entrada", "Saída", "Saldo"):
+        df[col] = df[col].map(lambda v: None if v is None or pd.isna(v) else float(v))
+    return df.to_csv(index=False, sep=";", decimal=",", float_format="%.2f").encode("utf-8-sig")
+
+
+# ----------------------------------------------------------------
+# Tela (aba Financeiro → Extrato)
+# ----------------------------------------------------------------
+def _mostrar_pdf(pdf_bytes):
+    import base64
+
+    import streamlit as st
+
+    try:
+        st.pdf(pdf_bytes, height=850)
+    except Exception:  # Streamlit sem o visualizador de PDF instalado
+        b64 = base64.b64encode(pdf_bytes).decode()
+        st.markdown(
+            f'<iframe src="data:application/pdf;base64,{b64}" width="100%" height="850" '
+            'style="border: 1px solid #ddd;"></iframe>',
+            unsafe_allow_html=True,
+        )
+
+
+def tela_espelho(bancos, carregar, periodo_padrao, rotulo_plano, gerado_em):
+    """1º passo: escolher conta e período. 2º passo: o extrato em PDF na tela, com a
+    barra de Voltar e downloads (Excel, PDF, CSV).
+
+    bancos: contas bancárias (id, nome); carregar(conta_id, inicio, fim) -> espelho;
+    periodo_padrao: (inicio, fim) sugerido; rotulo_plano: {plano_conta_id: rótulo}."""
+    import streamlit as st
+
+    gerado = st.session_state.get("esp_gerado")
+    if not gerado:
+        with st.container(border=True):
+            st.markdown("**Extrato da conta**")
+            c1, c2 = st.columns(2)
+            opcoes = {"Todas as contas": None, **{c["nome"]: c["id"] for c in bancos}}
+            nome = c1.selectbox("Conta", list(opcoes), key="esp_conta")
+            periodo = c2.date_input("Período", value=periodo_padrao, format="DD/MM/YYYY", key="esp_periodo")
+            periodo_ok = isinstance(periodo, (tuple, list)) and len(periodo) == 2
+            if not periodo_ok:
+                st.caption("Escolha a data inicial e a final do período.")
+            if st.button("Gerar extrato", type="primary", disabled=not periodo_ok, key="esp_gerar"):
+                inicio, fim = periodo
+                ids = [opcoes[nome]] if opcoes[nome] else [c["id"] for c in bancos]
+                with st.spinner("Gerando o extrato..."):
+                    espelhos = [carregar(i, inicio, fim) for i in ids]
+                    sufixo = "todas_as_contas" if len(ids) > 1 else "".join(
+                        ch if ch.isalnum() else "_" for ch in nome)
+                    st.session_state["esp_gerado"] = {
+                        "nome": nome, "inicio": inicio, "fim": fim,
+                        "arquivo": f"extrato_{sufixo}_{inicio}_a_{fim}",
+                        "pdf": gerar_pdf(espelhos, inicio, fim, rotulo_plano, gerado_em=gerado_em),
+                        "xlsx": gerar_excel(espelhos, inicio, fim, rotulo_plano),
+                        "csv": gerar_csv(espelhos, inicio, fim, rotulo_plano),
+                        "sem_saldo_inicial": [e["conta"]["nome"] for e in espelhos
+                                              if not e["conta"]["saldo_inicial_data"]],
+                    }
+                st.rerun()
+        st.caption("O extrato importado do banco (OFX), lançamento por lançamento, com o saldo corrente. "
+                   "O saldo parte do saldo inicial de cada conta (Configurações).")
+        return
+
+    # ---- barra superior ----
+    with st.container(border=True):
+        b1, b2, b3, b4, b5 = st.columns([1, 1, 1, 1, 3], vertical_alignment="center")
+        if b1.button("← Voltar", key="esp_voltar", use_container_width=True):
+            del st.session_state["esp_gerado"]
+            st.rerun()
+        b2.download_button("Excel", data=gerado["xlsx"], file_name=gerado["arquivo"] + ".xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           on_click="ignore", icon=":material/table_view:", use_container_width=True,
+                           key="esp_baixar_xlsx")
+        b3.download_button("PDF", data=gerado["pdf"], file_name=gerado["arquivo"] + ".pdf",
+                           mime="application/pdf", on_click="ignore", icon=":material/picture_as_pdf:",
+                           use_container_width=True, key="esp_baixar_pdf")
+        b4.download_button("CSV", data=gerado["csv"], file_name=gerado["arquivo"] + ".csv",
+                           mime="text/csv", on_click="ignore", icon=":material/download:",
+                           use_container_width=True, key="esp_baixar_csv")
+        b5.markdown(f"**{gerado['nome']}** · {fmt_data(gerado['inicio'])} a {fmt_data(gerado['fim'])}")
+    if gerado["sem_saldo_inicial"]:
+        st.caption("Saldo inicial ainda não informado (considerado R$ 0,00) em "
+                   + ", ".join(gerado["sem_saldo_inicial"]) + " — informe em Configurações para o saldo "
+                   "bater com o do banco.")
+    _mostrar_pdf(gerado["pdf"])
