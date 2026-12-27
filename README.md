@@ -57,7 +57,7 @@
 - `formatacao.py` — valores e datas no padrão brasileiro
 - `rascunhos.py` — salvamento automático do que está sendo digitado (compra, avaliação nova ou em edição, sacola da venda, despesa) na tabela `rascunho`; se a internet cair e a página recarregar, o formulário volta preenchido
 - `db.py` — conexão com o banco; cada consulta usa o horário de Brasília (vendas depois das 21h ficam no dia certo)
-- `migracao_*.sql` — rodar no SQL Editor do Supabase, na ordem em que foram criadas. **Sempre rode o `.sql` novo antes de subir o código novo.** O mais recente é `migracao_rascunhos.sql` (tabela dos rascunhos salvos automaticamente)
+- `migracao_*.sql` — rodar no SQL Editor do Supabase, na ordem em que foram criadas. **Sempre rode o `.sql` novo antes de subir o código novo.** O mais recente é `migracao_telegram.sql` (tabelas do robô do Telegram)
 
 ## Deploy no Streamlit Community Cloud
 
@@ -66,3 +66,19 @@
 2. Em share.streamlit.io, conecte o repositório
 3. Em Settings → Secrets do app, cole o conteúdo do seu `secrets.toml` real
    (com a senha verdadeira)
+
+## Robô do Telegram (despesas pagas e pagamento de fornecedoras)
+
+`supabase/functions/robo-telegram/index.ts` é uma Edge Function do Supabase, separada do app do
+Streamlit. Ela lê as mensagens do grupo, mostra o que entendeu e só grava depois do botão Confirmar.
+As regras de baixa repetem as de `controle_pagamentos.py` e `pagamento_parcial.py`: **se mudar a
+regra lá, mude aqui também**. Cada pagamento lido fica em `telegram_lancamento`, com quem enviou e
+quem confirmou.
+
+1. Rode `migracao_telegram.sql` no SQL Editor.
+2. Publique a função com o nome `robo-telegram` e a verificação de JWT desligada (pela linha de
+   comando, o `supabase/config.toml` já cuida disso: `supabase functions deploy robo-telegram`).
+3. Em Edge Functions → Secrets, cadastre `TELEGRAM_BOT_TOKEN`, `ANTHROPIC_API_KEY`,
+   `TELEGRAM_GRUPO_ID` e `TELEGRAM_USUARIOS` (`id:nome,id:nome`). O comando `/id` no grupo mostra os
+   ids. `ANTHROPIC_MODEL` é opcional. **Nunca coloque essas chaves no código: o repositório é público.**
+4. Abra o endereço da função no navegador: ela se liga ao Telegram e mostra se falta algum secret.

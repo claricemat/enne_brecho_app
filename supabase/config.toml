@@ -1,0 +1,4 @@
+# O Telegram não manda o token de login do Supabase. A função confere, no lugar
+# dele, o código secreto que o Telegram envia em cada chamada.
+[functions.robo-telegram]
+verify_jwt = false
