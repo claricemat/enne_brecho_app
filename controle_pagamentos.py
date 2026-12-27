@@ -1,8 +1,9 @@
-"""Abas de pagamento das compras de peças, na página de Compras.
+"""Pagamento das compras de peças: sub-janelas de Compras › Pagamentos.
 
-- "Controle de pagamentos (peças)": o que falta pagar (a pagar / em atraso /
-  total pago no período), cobranças das fornecedoras e histórico.
-- "Pagar fornecedoras" (formulário): dá baixa nas parcelas escolhendo a
+- Controle de pagamentos: o que falta pagar no período (a pagar / em atraso / total
+  pago) e a tabela das compras.
+- Pagamentos feitos: histórico das baixas. Cobranças: quem está cobrando.
+- Pagar fornecedoras (formulário): dá baixa nas parcelas escolhendo a
   fornecedora, aplicando desconto e combinando até duas formas de pagamento
   (conta bancária, caixa ou crédito na loja). Uma compra à vista tem 1 parcela;
   uma parcelada, várias.
@@ -252,23 +253,24 @@ def _registrar_pagamento(fornecedora_id, ids_parcelas, data_pagamento, valor_bru
 # ----------------------------------------------------------------
 # Tela
 # ----------------------------------------------------------------
-def renderizar_controle_pagamentos():
-    hoje = _hoje()
-    st.caption(
-        "Acompanhe o que falta pagar e o que já foi pago das compras de peças. "
-        "Para pagar uma fornecedora ou mudar vencimentos, use a aba Pagar fornecedoras."
-    )
-
-    # ---- período ----
+def _periodo(hoje, chave):
+    """Campo de período (começa no mês atual). Retorna (início, fim) ou None."""
     primeiro_dia = hoje.replace(day=1)
     ultimo_dia = (primeiro_dia + timedelta(days=32)).replace(day=1) - timedelta(days=1)
     periodo = st.date_input(
-        "Período", value=(primeiro_dia, ultimo_dia), format="DD/MM/YYYY", key="pag_periodo",
-        help="Vale para os cartões, a tabela e o histórico: contas a pagar/em atraso pelo "
-             "vencimento, valores pagos pela data do pagamento.",
+        "Período", value=(primeiro_dia, ultimo_dia), format="DD/MM/YYYY", key=chave,
+        help="Contas a pagar/em atraso pelo vencimento, valores pagos pela data do pagamento.",
     )
     if not isinstance(periodo, (tuple, list)) or len(periodo) != 2:
         st.info("Selecione a data inicial e a final do período.")
+        return None
+    return periodo
+
+
+def renderizar_controle_pagamentos():
+    hoje = _hoje()
+    periodo = _periodo(hoje, "pag_periodo")
+    if not periodo:
         return
     inicio, fim = periodo
 
@@ -298,28 +300,32 @@ def renderizar_controle_pagamentos():
             "fora do período selecionado."
         )
 
-    # ---- cobranças das fornecedoras (alerta de quem está cobrando) ----
-    dados["alertas"] = {a["fornecedora_id"]: a for a in alertas(hoje)}
-    st.divider()
-    _secao_cobrancas(dados, hoje)
-
-    # ---- tabela de compras do período ----
-    st.divider()
     _tabela_compras(dados["compras_periodo"], hoje, inicio, fim)
 
-    # ---- histórico ----
-    st.divider()
-    st.subheader("Pagamentos do período")
+
+def renderizar_pagamentos_feitos():
+    hoje = _hoje()
+    periodo = _periodo(hoje, "pag_feitos_periodo")
+    if not periodo:
+        return
+    dados = _carregar_dados(hoje, *periodo)
     if dados["historico"]:
-        st.dataframe(dados["historico"], use_container_width=True, hide_index=True)
+        st.dataframe(dados["historico"], width="stretch", hide_index=True)
     else:
         st.info("Nenhum pagamento registrado por aqui nesse período.")
+
+
+def renderizar_cobrancas():
+    """Quem está cobrando (com parcela em aberto), registro e histórico de cobranças."""
+    hoje = _hoje()
+    dados = _carregar_para_pagar()
+    dados["alertas"] = {a["fornecedora_id"]: a for a in alertas(hoje)}
+    _secao_cobrancas(dados, hoje)
 
 
 def renderizar_pagar_fornecedora():
     """Formulário de pagamento das parcelas em aberto (todas, de qualquer período)."""
     hoje = _hoje()
-    st.subheader("Pagar fornecedora")
     st.caption(
         "Dê baixa nas parcelas em aberto, com desconto e até duas formas de pagamento. "
         "Compra à vista = 1 parcela. Dá para pagar só uma parte de uma parcela."
@@ -358,7 +364,7 @@ def _botao_visao(chave):
         "Filtrando a tabela — limpar" if ativo else "Ver compras",
         key=f"pag_ver_{chave}",
         type="primary" if ativo else "secondary",
-        use_container_width=True,
+        width="stretch",
         on_click=_alternar_visao,
         args=(chave,),
     )
@@ -401,7 +407,6 @@ def _tabela_compras(compras_periodo, hoje, inicio, fim):
     visao = st.session_state.get("pag_visao")
     rotulo_visao = _VISOES[visao][1] if visao else "Todas as situações"
 
-    st.subheader("Compras do período")
     st.caption(
         f"{_fmt_data(inicio)} a {_fmt_data(fim)} — {rotulo_visao}. "
         "Uma linha por parcela (compra à vista = 1/1). "
@@ -428,7 +433,7 @@ def _tabela_compras(compras_periodo, hoje, inicio, fim):
         }
         for l in linhas
     ]
-    st.dataframe(exibicao, use_container_width=True, hide_index=True)
+    st.dataframe(exibicao, width="stretch", hide_index=True)
 
     # totais por situação (bate com o cartão quando há filtro)
     totais = []
@@ -446,14 +451,14 @@ def _tabela_compras(compras_periodo, hoje, inicio, fim):
             data=gerar_excel_compras(linhas, periodo_txt, rotulo_visao, totais),
             file_name=f"{nome_base}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
         )
         st.download_button(
             "Baixar em PDF",
             data=gerar_pdf_compras(linhas, periodo_txt, rotulo_visao, totais),
             file_name=f"{nome_base}.pdf",
             mime="application/pdf",
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -461,7 +466,6 @@ def _tabela_compras(compras_periodo, hoje, inicio, fim):
 # Cobranças das fornecedoras
 # ----------------------------------------------------------------
 def _secao_cobrancas(dados, hoje):
-    st.subheader("Cobranças das fornecedoras")
     mensagem = st.session_state.pop("cobranca_sucesso", None)
     if mensagem:
         st.success(mensagem)
@@ -488,7 +492,7 @@ def _secao_cobrancas(dados, hoje):
                 }
                 for a in lista
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
     else:
@@ -533,7 +537,7 @@ def _secao_cobrancas(dados, hoje):
                     }
                     for r in registros
                 ],
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
             opcoes = {f"{_fmt_data(r['data'])} — {r['fornecedora']}" + (f" — {r['observacao']}" if r["observacao"] else ""): r["id"]

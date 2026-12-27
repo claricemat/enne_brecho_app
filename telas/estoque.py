@@ -1,51 +1,49 @@
+"""Janela Estoque: cada função é uma sub-janela (ver menu.py)."""
+
 import pandas as pd
 import streamlit as st
 
 from db import run_query
-from branding import aplicar_logo
-from auth import exigir_login, botao_logout
 from etiquetas import A4_POR_FOLHA, gerar_pdf_etiquetas
 from formatacao import brl, fmt_data, hoje_brasil
 
-st.set_page_config(page_title="Estoque", page_icon="assets/icone_coracao.png", layout="wide")
-aplicar_logo()
-exigir_login()
-botao_logout()
-st.title("Estoque")
 
-produtos = run_query(
-    """
-    SELECT
-        p.id,
-        p.descricao,
-        p.marca,
-        tp.nome AS tipo_peca,
-        p.tamanho,
-        p.preco_custo,
-        p.preco_venda,
-        p.status,
-        p.compra_id AS lote_id,
-        tc.nome AS tipo_compra,
-        COALESCE(f.nome, '—') AS fornecedora,
-        c.data_aceite AS data_entrada,
-        (SELECT MAX(v.data_venda)::date
-           FROM item_venda iv JOIN venda v ON v.id = iv.venda_id
-          WHERE iv.produto_id = p.id) AS data_venda,
-        p.criado_em
-    FROM produto p
-    LEFT JOIN tipo_peca tp ON tp.id = p.tipo_peca_id
-    JOIN compra c ON c.id = p.compra_id
-    JOIN tipo_compra tc ON tc.id = c.tipo_compra_id
-    LEFT JOIN fornecedora f ON f.id = c.fornecedora_id
-    ORDER BY c.data_aceite DESC, p.id DESC
-    """
-)
-
-hoje = hoje_brasil()
-aba_estoque, aba_etiquetas = st.tabs(["Estoque", "Gerador de etiquetas"])
+def _produtos():
+    return run_query(
+        """
+        SELECT
+            p.id,
+            p.descricao,
+            p.marca,
+            tp.nome AS tipo_peca,
+            p.tamanho,
+            p.preco_custo,
+            p.preco_venda,
+            p.status,
+            p.compra_id AS lote_id,
+            tc.nome AS tipo_compra,
+            COALESCE(f.nome, '—') AS fornecedora,
+            c.data_aceite AS data_entrada,
+            (SELECT MAX(v.data_venda)::date
+               FROM item_venda iv JOIN venda v ON v.id = iv.venda_id
+              WHERE iv.produto_id = p.id) AS data_venda,
+            p.criado_em
+        FROM produto p
+        LEFT JOIN tipo_peca tp ON tp.id = p.tipo_peca_id
+        JOIN compra c ON c.id = p.compra_id
+        JOIN tipo_compra tc ON tc.id = c.tipo_compra_id
+        LEFT JOIN fornecedora f ON f.id = c.fornecedora_id
+        ORDER BY c.data_aceite DESC, p.id DESC
+        """
+    )
 
 
-def _aba_estoque(produtos):
+def pecas():
+    produtos = _produtos()
+    if not produtos:
+        st.info("Nenhuma peça cadastrada ainda.")
+        return
+    hoje = hoje_brasil()
     # Dias em estoque: peça em estoque conta até hoje; peça vendida conta até o dia da venda
     for p in produtos:
         fim = p["data_venda"] if p["status"] == "vendido" else hoje
@@ -59,25 +57,24 @@ def _aba_estoque(produtos):
 
     col1, col2, col3, col4 = st.columns(4)
     em_estoque_df = df[df["status"] == "em_estoque"]
-    col1.metric("Peças em estoque", len(em_estoque_df))
-    col2.metric("Peças vendidas", len(df[df["status"] == "vendido"]))
-    col3.metric("Capital parado (custo)", f"R$ {em_estoque_df['preco_custo'].sum():.2f}")
-    col4.metric("Valor de venda potencial", f"R$ {em_estoque_df['preco_venda'].sum():.2f}")
+    col1.metric("Peças em estoque", len(em_estoque_df), border=True)
+    col2.metric("Peças vendidas", len(df[df["status"] == "vendido"]), border=True)
+    col3.metric("Capital parado (custo)", brl(em_estoque_df["preco_custo"].sum()), border=True)
+    col4.metric("Valor de venda potencial", brl(em_estoque_df["preco_venda"].sum()), border=True)
 
-    st.divider()
-
-    busca = st.text_input("Buscar por descrição ou marca", placeholder="ex: vestido, Farm")
-
-    col1, col2, col3, col4 = st.columns(4)
+    col0, col1, col2, col3, col4 = st.columns([3, 2, 2, 2, 2])
+    busca = col0.text_input("Buscar", placeholder="ex: vestido, Farm", key="est_busca",
+                            help="Busca na descrição e na marca.")
     status_filtro = col1.multiselect(
-        "Status", options=["em_estoque", "vendido"], default=["em_estoque"]
+        "Status", options=["em_estoque", "vendido"], default=["em_estoque"], key="est_status",
+        format_func={"em_estoque": "Em estoque", "vendido": "Vendido"}.get,
     )
     tipos_disponiveis = sorted(df["tipo_peca"].dropna().unique().tolist())
-    tipo_filtro = col2.multiselect("Tipo de peça", options=tipos_disponiveis)
+    tipo_filtro = col2.multiselect("Tipo de peça", options=tipos_disponiveis, key="est_tipo", placeholder="Todos")
     fornecedoras_disponiveis = sorted(df["fornecedora"].dropna().unique().tolist())
-    fornecedora_filtro = col3.multiselect("Fornecedora", options=fornecedoras_disponiveis)
+    fornecedora_filtro = col3.multiselect("Fornecedora", options=fornecedoras_disponiveis, key="est_forn", placeholder="Todos")
     marcas_disponiveis = sorted(df["marca"].dropna().unique().tolist(), key=str.casefold)
-    marca_filtro = col4.multiselect("Marca", options=marcas_disponiveis)
+    marca_filtro = col4.multiselect("Marca", options=marcas_disponiveis, key="est_marca", placeholder="Todos")
 
     resultado = df.copy()
     if busca:
@@ -95,6 +92,7 @@ def _aba_estoque(produtos):
         resultado = resultado[resultado["marca"].isin(marca_filtro)]
 
     st.caption(f"{len(resultado)} peça(s) encontrada(s)")
+    resultado["status"] = resultado["status"].map({"em_estoque": "Em estoque", "vendido": "Vendido"})
     st.dataframe(
         resultado[
             [
@@ -113,10 +111,20 @@ def _aba_estoque(produtos):
                 "fornecedora",
             ]
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
+            "id": st.column_config.NumberColumn("Código", format="%d"),
+            "descricao": st.column_config.TextColumn("Descrição"),
             "marca": st.column_config.TextColumn("Marca"),
+            "tipo_peca": st.column_config.TextColumn("Tipo de peça"),
+            "tamanho": st.column_config.TextColumn("Tamanho"),
+            "preco_custo": st.column_config.NumberColumn("Custo (R$)", format="%.2f"),
+            "preco_venda": st.column_config.NumberColumn("Preço de venda (R$)", format="%.2f"),
+            "status": st.column_config.TextColumn("Status"),
+            "lote_id": st.column_config.NumberColumn("Lote", format="%d"),
+            "tipo_compra": st.column_config.TextColumn("Tipo de compra"),
+            "fornecedora": st.column_config.TextColumn("Fornecedora"),
             "data_entrada": st.column_config.DateColumn("Data de entrada", format="DD/MM/YYYY"),
             "dias_em_estoque": st.column_config.NumberColumn(
                 "Dias em estoque",
@@ -127,7 +135,11 @@ def _aba_estoque(produtos):
     )
 
 
-def _aba_etiquetas(produtos):
+def etiquetas():
+    produtos = _produtos()
+    if not produtos:
+        st.info("Nenhuma peça cadastrada ainda.")
+        return
     st.caption(
         "Escolha um ou mais lotes e gere um PDF com uma etiqueta de 4 × 4 cm para cada peça: "
         "logomarca, tamanho, código, valor e a mensagem de agradecimento."
@@ -198,7 +210,7 @@ def _aba_etiquetas(produtos):
             }
             for p in pecas
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -219,15 +231,3 @@ def _aba_etiquetas(produtos):
         type="primary",
         key="etq_baixar",
     )
-
-
-if not produtos:
-    with aba_estoque:
-        st.info("Nenhuma peça cadastrada ainda.")
-    with aba_etiquetas:
-        st.info("Nenhuma peça cadastrada ainda.")
-else:
-    with aba_estoque:
-        _aba_estoque(produtos)
-    with aba_etiquetas:
-        _aba_etiquetas(produtos)

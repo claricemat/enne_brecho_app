@@ -1,16 +1,22 @@
-from datetime import date, timedelta
+"""Janela Compras: cada função é uma sub-janela (ver menu.py)."""
+
+from datetime import timedelta
 
 import pandas as pd
 import streamlit as st
 
 import rascunhos
 from db import run_query, transacao
-from branding import aplicar_logo
-from auth import exigir_login, botao_logout
 from pdf_avaliacao import gerar_pdf_avaliacao
-from controle_pagamentos import renderizar_controle_pagamentos, renderizar_pagar_fornecedora
+from controle_pagamentos import (
+    renderizar_cobrancas,
+    renderizar_controle_pagamentos,
+    renderizar_pagamentos_feitos,
+    renderizar_pagar_fornecedora,
+)
 from editar_compra import EdicaoCompraError, atualizar_precos_venda, compras_para_editar, pecas_da_compra
 from formatacao import brl, fmt_data, hoje_brasil
+from navegacao import abrir, refazer_aba
 from parcelas import dec, editor_parcelas
 from compras_parcelas import (
     CompraNaoPodeSerExcluidaError,
@@ -35,26 +41,27 @@ from prazos_proposta import (
 )
 from parcelas import CODIGO_POR_INTERVALO, INTERVALO_POR_CODIGO
 
-st.set_page_config(page_title="Compras", page_icon="assets/icone_coracao.png", layout="wide")
-aplicar_logo()
-exigir_login()
-botao_logout()
-st.title("Compras")
 
-tipos_compra = run_query(
-    "SELECT id, nome, prazo_dias, requer_fornecedora FROM tipo_compra ORDER BY id"
-)
-tipos_peca = run_query("SELECT id, nome FROM tipo_peca ORDER BY nome")
+def _mensagem(chave):
+    """Mostra (uma vez) a mensagem de sucesso guardada antes do st.rerun()."""
+    texto = st.session_state.pop(chave, None)
+    if texto:
+        st.success(texto)
 
-if not tipos_compra:
-    st.warning("Nenhum tipo de compra cadastrado. Vá em Cadastros e crie ao menos um.")
-    st.stop()
-if not tipos_peca:
-    st.warning("Nenhum tipo de peça cadastrado. Vá em Cadastros e crie ao menos um.")
-    st.stop()
 
-nomes_tipo_peca = [t["nome"] for t in tipos_peca]
-tipo_peca_por_nome = {t["nome"]: t["id"] for t in tipos_peca}
+def _tipos_de_peca():
+    """{nome: id} dos tipos de peça; vazio (com aviso na tela) se não houver nenhum."""
+    tipos = run_query("SELECT id, nome FROM tipo_peca ORDER BY nome")
+    if not tipos:
+        st.warning("Nenhum tipo de peça cadastrado. Vá em Cadastros e crie ao menos um.")
+    return {t["nome"]: t["id"] for t in tipos}
+
+
+def _sair_da_edicao():
+    st.session_state.editando_avaliacao_id = None
+    st.session_state.pop("_aval_edicao_df", None)
+    rascunhos.apagar("avaliacao_edicao")
+
 
 def _limpar_itens_avaliacao(df, tipo_padrao):
     """Corrige células que o data_editor deixa em branco (NaN) em linhas
@@ -76,7 +83,7 @@ COLUNAS_AVALIACAO = [
 ]
 
 
-def _df_do_rascunho(linhas, colunas, tipo_padrao):
+def _df_do_rascunho(linhas, colunas, nomes_tipo_peca):
     """Linhas salvas no rascunho -> DataFrame pronto pro data_editor."""
     df = rascunhos.lista_para_df(linhas, colunas)
     for col in ("descricao", "marca", "tamanho", "observacao"):
@@ -88,7 +95,7 @@ def _df_do_rascunho(linhas, colunas, tipo_padrao):
     if "aprovada" in df:
         df["aprovada"] = df["aprovada"].fillna(False).astype(bool)
     if "tipo_peca" in df:
-        df["tipo_peca"] = df["tipo_peca"].where(df["tipo_peca"].isin(nomes_tipo_peca), tipo_padrao)
+        df["tipo_peca"] = df["tipo_peca"].where(df["tipo_peca"].isin(nomes_tipo_peca), nomes_tipo_peca[0])
     return df
 
 
@@ -170,7 +177,7 @@ def _salvar_itens_avaliacao(executar, avaliacao_id, itens_df, tipo_peca_por_nome
     return itens_para_pdf
 
 
-def _config_colunas_avaliacao():
+def _config_colunas_avaliacao(nomes_tipo_peca):
     # as duas colunas de valor ficam sempre na tabela: esconder uma delas faria o
     # Streamlit apagar o que já foi digitado. A coluna da proposta que não vai
     # ser enviada é simplesmente ignorada ao salvar.
@@ -276,14 +283,20 @@ def _nomes_propostas(config):
     return " e ".join(nomes)
 
 
-aba_compra, aba_avaliacao, aba_pagar, aba_pagamentos = st.tabs(
-    ["Registrar Compra", "Avaliação de Peças", "Pagar fornecedoras", "Controle de pagamentos (peças)"]
-)
+# ================================================================
+# Compras
+# ================================================================
+def registrar_compra():
+    _mensagem("compra_sucesso")
+    tipos_compra = run_query("SELECT id, nome, prazo_dias, requer_fornecedora FROM tipo_compra ORDER BY id")
+    if not tipos_compra:
+        st.warning("Nenhum tipo de compra cadastrado. Vá em Cadastros e crie ao menos um.")
+        return
+    tipo_peca_por_nome = _tipos_de_peca()
+    if not tipo_peca_por_nome:
+        return
+    nomes_tipo_peca = list(tipo_peca_por_nome)
 
-# ================================================================
-# Aba: Registrar Compra
-# ================================================================
-with aba_compra:
     opcoes_tipo_compra = {t["nome"]: t for t in tipos_compra}
     fornecedoras = run_query("SELECT id, nome FROM fornecedora ORDER BY nome")
     opcoes_fornecedora = {f["nome"]: f["id"] for f in fornecedoras} if fornecedoras else {}
@@ -302,7 +315,8 @@ with aba_compra:
         # avaliação/proposta só dá pra escolher depois de carregar as opções (mais abaixo)
         st.session_state["_compra_rasc"] = rasc_compra
 
-    nome_tipo_compra = st.selectbox(
+    col_tipo, col_forn, col_data = st.columns(3)
+    nome_tipo_compra = col_tipo.selectbox(
         "Tipo de compra", options=list(opcoes_tipo_compra.keys()), key="tipo_compra_sel"
     )
     tipo_selecionado = opcoes_tipo_compra[nome_tipo_compra]
@@ -312,14 +326,14 @@ with aba_compra:
     if tipo_selecionado["requer_fornecedora"]:
         if not opcoes_fornecedora:
             st.warning("Esse tipo de compra exige uma fornecedora. Cadastre uma antes de continuar.")
-            st.stop()
-        nome_fornecedora = st.selectbox(
+            return
+        nome_fornecedora = col_forn.selectbox(
             "Fornecedora", options=list(opcoes_fornecedora.keys()), key="compra_forn"
         )
         fornecedora_id = opcoes_fornecedora[nome_fornecedora]
     else:
         opcoes_com_vazio = ["— nenhuma —"] + list(opcoes_fornecedora.keys())
-        nome_fornecedora = st.selectbox(
+        nome_fornecedora = col_forn.selectbox(
             "Fornecedora (opcional)", options=opcoes_com_vazio, key="compra_forn_opc"
         )
         if nome_fornecedora != "— nenhuma —":
@@ -448,10 +462,10 @@ with aba_compra:
     if rasc_pendente and rasc_pendente.get("avaliacao_id") == avaliacao_selecionada_id and (
         rasc_pendente.get("proposta") == proposta_escolhida
     ):
-        itens_iniciais = _df_do_rascunho(rasc_pendente.get("itens"), COLUNAS_COMPRA, nomes_tipo_peca[0])
+        itens_iniciais = _df_do_rascunho(rasc_pendente.get("itens"), COLUNAS_COMPRA, nomes_tipo_peca)
         if itens_iniciais.empty:
             itens_iniciais = _df_do_rascunho(
-                [{"descricao": "", "tipo_peca": nomes_tipo_peca[0]}], COLUNAS_COMPRA, nomes_tipo_peca[0]
+                [{"descricao": "", "tipo_peca": nomes_tipo_peca[0]}], COLUNAS_COMPRA, nomes_tipo_peca
             )
         st.session_state["_compra_itens_rasc"] = {
             "ctx": [avaliacao_selecionada_id, proposta_escolhida], "df": itens_iniciais,
@@ -463,7 +477,7 @@ with aba_compra:
         else:
             st.session_state.pop("_compra_itens_rasc", None)
 
-    data_aceite = st.date_input(
+    data_aceite = col_data.date_input(
         "Data da compra", format="DD/MM/YYYY", key="compra_data", **_padrao("compra_data", value=hoje_brasil())
     )
 
@@ -479,20 +493,19 @@ with aba_compra:
     else:
         vencimento_sugerido = None
 
-    st.subheader("Peças do lote")
-    st.caption(
-        "Preencha uma linha por peça, com o custo real pago. Use o + no fim da "
-        "tabela pra adicionar linhas."
-    )
+    st.markdown("**Peças do lote** — uma linha por peça, com o custo real pago; use o + no fim da tabela para "
+                "adicionar linhas.")
 
     itens = st.data_editor(
         itens_iniciais,
         num_rows="dynamic",
-        use_container_width=True,
+        width="stretch",
         key=f"editor_compra_{versao_compra}_{avaliacao_selecionada_id or 'manual'}_{proposta_escolhida or ''}",
         column_config={
+            "descricao": st.column_config.TextColumn("Descrição"),
             "marca": st.column_config.TextColumn("Marca"),
             "tipo_peca": st.column_config.SelectboxColumn("Tipo de peça", options=nomes_tipo_peca),
+            "tamanho": st.column_config.TextColumn("Tamanho"),
             "preco_venda": st.column_config.NumberColumn("Preço de venda (R$)", min_value=0.0, step=0.01, format="%.2f"),
             "preco_custo": st.column_config.NumberColumn("Custo pago (R$)", min_value=0.0, step=0.01, format="%.2f"),
         },
@@ -518,16 +531,26 @@ with aba_compra:
 
     valor_total = 0.0
     if not itens_validos.empty:
-        preview = itens_validos.copy()
-        preview["margem (%)"] = (
-            (preview["preco_venda"] - preview["preco_custo"]) / preview["preco_venda"] * 100
-        ).round(1)
-        st.dataframe(preview, use_container_width=True, hide_index=True)
         valor_total = round(itens_validos["preco_custo"].sum(), 2)
-        st.metric("Valor total do lote (custo)", f"R$ {valor_total:.2f}")
+        venda_prevista = itens_validos["preco_venda"].sum()
+        m1, m2, m3, m4 = st.columns([2, 2, 2, 2], vertical_alignment="center")
+        m1.metric("Total do lote (custo)", brl(valor_total))
+        m2.metric("Venda prevista", brl(venda_prevista))
+        m3.metric("Margem do lote", f"{(venda_prevista - valor_total) / venda_prevista * 100:.1f}%".replace(".", ","))
+        with m4.popover("Margem de cada peça", width="stretch"):
+            st.dataframe(
+                [
+                    {
+                        "Peça": i["descricao"],
+                        "Margem": f"{(i['preco_venda'] - i['preco_custo']) / i['preco_venda'] * 100:.1f}%".replace(
+                            ".", ","),
+                    }
+                    for _, i in itens_validos.iterrows()
+                ],
+                hide_index=True,
+            )
 
     # ---- pagamento: à vista ou a prazo/parcelado ----
-    st.subheader("Pagamento")
     A_VISTA = "À vista (já pago na data da compra)"
     A_PRAZO = "A prazo / parcelado"
     parcelas_compra, erro_parcelas = [], None
@@ -545,7 +568,7 @@ with aba_compra:
             horizontal=True,
             key=f"compra_modo_{versao_compra}_{tipo_selecionado['id']}_{proposta_escolhida or ''}",
             help="Qualquer tipo de compra pode ser parcelado. As parcelas são pagas "
-                 "na aba Pagar fornecedoras.",
+                 "em Pagar fornecedoras.",
         )
         if modo_pagamento == A_PRAZO:
             if proposta_escolhida:
@@ -567,7 +590,7 @@ with aba_compra:
 
     a_prazo = modo_pagamento == A_PRAZO
     if st.button(
-        "Registrar compra", type="primary",
+        "Registrar compra", type="primary", key="compra_registrar",
         disabled=itens_validos.empty or (a_prazo and bool(erro_parcelas)),
     ):
         if a_prazo:
@@ -677,13 +700,8 @@ with aba_compra:
             st.session_state.compra_version += 1
             st.rerun()
 
-    mensagem_compra = st.session_state.pop("compra_sucesso", None)
-    if mensagem_compra:
-        st.success(mensagem_compra)
 
-    st.divider()
-    st.subheader("Compras recentes")
-
+def historico_compras():
     compras = run_query(
         """
         SELECT c.id, tc.nome AS tipo_compra, COALESCE(f.nome, '—') AS fornecedora,
@@ -719,20 +737,16 @@ with aba_compra:
                 }
                 for c in compras
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
-        st.caption("Pra pagar uma parcela em aberto ou mudar um vencimento, use a aba Pagar fornecedoras.")
+        st.caption("Para pagar uma parcela em aberto ou mudar um vencimento, use Pagar fornecedoras ou Alterar vencimentos.")
     else:
         st.info("Nenhuma compra registrada ainda.")
 
-    # ---- editar compra (preço de venda das peças) ----
-    st.divider()
-    st.subheader("Editar compra")
-    st.caption(
-        "Altere o preço de venda das peças de uma compra já registrada. "
-        "Só as peças que ainda estão no estoque podem mudar de preço."
-    )
+
+def editar_compra():
+    st.caption("Só as peças que ainda estão no estoque podem mudar de preço de venda.")
     mensagem_edicao = st.session_state.pop("edicao_sucesso", None)
     if mensagem_edicao:
         st.success(mensagem_edicao)
@@ -798,7 +812,7 @@ with aba_compra:
                             ]
                         ),
                         hide_index=True,
-                        use_container_width=True,
+                        width="stretch",
                         num_rows="fixed",
                         disabled=["id", "descricao", "marca", "tamanho", "preco_custo"],
                         key=f"edicao_tabela_{versao_edicao}_{compra_edicao['id']}_{busca_edicao}",
@@ -850,12 +864,11 @@ with aba_compra:
                             st.session_state["edicao_versao"] = versao_edicao + 1
                             st.rerun()
 
-    # ---- excluir compra (bazar/outros) ou desfazer compra de fornecedora ----
-    st.divider()
-    st.subheader("Excluir ou desfazer compra")
+
+def excluir_compra():
     st.caption(
         "Compra de fornecedora que veio de uma avaliação é desfeita: a avaliação volta para "
-        "pendente na aba Avaliação de peças. Nos outros casos (bazar, outros...) a compra é excluída. "
+        "pendente em Avaliações feitas. Nos outros casos (bazar, outros...) a compra é excluída. "
         "Nos dois casos as peças da compra saem do estoque."
     )
     mensagem_exclusao = st.session_state.pop("exclusao_sucesso", None)
@@ -910,7 +923,7 @@ with aba_compra:
                 else:
                     st.session_state["exclusao_sucesso"] = (
                         f"Compra #{alvo_exclusao['id']} desfeita: a avaliação #{reaberta} voltou para pendente "
-                        "na aba Avaliação de peças."
+                        "em Avaliações feitas."
                         if reaberta else f"Compra #{alvo_exclusao['id']} excluída."
                     )
                     st.session_state["exclusao_versao"] = versao_exclusao + 1
@@ -918,13 +931,29 @@ with aba_compra:
 
 
 # ================================================================
-# Aba: Avaliação de Peças
+# Avaliações
 # ================================================================
-with aba_avaliacao:
-    st.caption(
-        "Registre o lote de peças trazido pela fornecedora pra avaliação, aprove "
-        "ou reprove cada peça, e gere o PDF da proposta pra enviar a ela."
-    )
+def _avaliacao_salva():
+    """Aviso da última avaliação salva, com o PDF para enviar à fornecedora."""
+    salva = st.session_state.get("aval_salva")
+    if not salva:
+        return
+    with st.container(border=True, horizontal=True, vertical_alignment="center"):
+        st.markdown(f":green[**{salva['texto']}**]")
+        st.download_button(salva["rotulo"], data=salva["pdf"], file_name=salva["arquivo"], type="primary",
+                           mime="application/pdf", key="aval_salva_pdf", on_click="ignore",
+                           icon=":material/picture_as_pdf:")
+        if st.button("Fechar aviso", key="aval_salva_fechar", type="tertiary"):
+            st.session_state.pop("aval_salva")
+            refazer_aba()
+
+
+def avaliar_pecas():
+    _avaliacao_salva()
+    tipo_peca_por_nome = _tipos_de_peca()
+    if not tipo_peca_por_nome:
+        return
+    nomes_tipo_peca = list(tipo_peca_por_nome)
 
     if "editando_avaliacao_id" not in st.session_state:
         st.session_state.editando_avaliacao_id = None
@@ -947,11 +976,6 @@ with aba_avaliacao:
         rasc_nova = rascunhos.restaurar("avaliacao")
         if rasc_nova:
             st.session_state["_aval_nova_rasc"] = rasc_nova
-
-        def _sair_da_edicao():
-            st.session_state.editando_avaliacao_id = None
-            st.session_state.pop("_aval_edicao_df", None)
-            rascunhos.apagar("avaliacao_edicao")
 
         # ---------------------------------------------------------
         # Modo edição — só pra avaliações ainda pendentes
@@ -985,7 +1009,7 @@ with aba_avaliacao:
                 _config_para_estado(f"prop_edicao_{aval_id_edicao}", rasc_ed.get("config") or {})
                 st.session_state["_aval_edicao_df"] = {
                     "id": aval_id_edicao,
-                    "df": _df_do_rascunho(rasc_ed.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca[0]),
+                    "df": _df_do_rascunho(rasc_ed.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca),
                 }
 
             nomes_fornecedora_lista = list(opcoes_fornecedora_aval.keys())
@@ -994,12 +1018,13 @@ with aba_avaliacao:
                 if aval_atual["fornecedora"] in nomes_fornecedora_lista
                 else 0
             )
-            nome_fornecedora_edicao = st.selectbox(
+            col_forn, col_data = st.columns(2)
+            nome_fornecedora_edicao = col_forn.selectbox(
                 "Fornecedora", options=nomes_fornecedora_lista, key="fornecedora_edicao",
                 **_padrao("fornecedora_edicao", index=indice_fornecedora),
             )
-            data_avaliacao_edicao = st.date_input(
-                "Data da avaliação", key="data_edicao",
+            data_avaliacao_edicao = col_data.date_input(
+                "Data da avaliação", key="data_edicao", format="DD/MM/YYYY",
                 **_padrao("data_edicao", value=aval_atual["data_avaliacao"]),
             )
 
@@ -1040,9 +1065,9 @@ with aba_avaliacao:
             itens_editados = st.data_editor(
                 df_edicao,
                 num_rows="dynamic",
-                use_container_width=True,
+                width="stretch",
                 key=f"editor_edicao_{aval_id_edicao}",
-                column_config=_config_colunas_avaliacao(),
+                column_config=_config_colunas_avaliacao(nomes_tipo_peca),
             )
             itens_editados_limpos = _limpar_itens_avaliacao(itens_editados, nomes_tipo_peca[0])
 
@@ -1077,21 +1102,16 @@ with aba_avaliacao:
                     itens_para_pdf = _salvar_itens_avaliacao(
                         executar, aval_id_edicao, itens_editados_limpos, tipo_peca_por_nome, config_edicao
                     )
-                rascunhos.registrado("avaliacao_edicao", dados_rasc_edicao)
-                st.success(f"Avaliação #{aval_id_edicao} atualizada.")
-                pdf_bytes = gerar_pdf_avaliacao(
-                    nome_fornecedora_edicao, data_avaliacao_edicao, itens_para_pdf, config_edicao
-                )
-                st.download_button(
-                    f"Baixar PDF atualizado (proposta {_nomes_propostas(config_edicao)})",
-                    data=pdf_bytes,
-                    file_name=f"proposta_avaliacao_{aval_id_edicao}.pdf",
-                    mime="application/pdf",
-                    key=f"pdf_pos_edicao_{aval_id_edicao}",
-                )
-                if st.button("Concluir edição"):
-                    _sair_da_edicao()
-                    st.rerun()
+                st.session_state["aval_salva"] = {
+                    "texto": f"Avaliação #{aval_id_edicao} atualizada.",
+                    "rotulo": f"Baixar PDF atualizado (proposta {_nomes_propostas(config_edicao)})",
+                    "pdf": gerar_pdf_avaliacao(
+                        nome_fornecedora_edicao, data_avaliacao_edicao, itens_para_pdf, config_edicao
+                    ),
+                    "arquivo": f"proposta_avaliacao_{aval_id_edicao}.pdf",
+                }
+                _sair_da_edicao()
+                st.rerun()
             if col_cancelar.button("Cancelar edição"):
                 _sair_da_edicao()
                 st.rerun()
@@ -1112,14 +1132,15 @@ with aba_avaliacao:
                 _config_para_estado(f"prop_nova_{st.session_state.avaliacao_version}", rasc_nv.get("config") or {})
                 st.session_state["_aval_nova_df"] = {
                     "versao": st.session_state.avaliacao_version,
-                    "df": _df_do_rascunho(rasc_nv.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca[0]),
+                    "df": _df_do_rascunho(rasc_nv.get("itens"), COLUNAS_AVALIACAO, nomes_tipo_peca),
                 }
 
-            nome_fornecedora_aval = st.selectbox(
+            col_forn, col_data = st.columns(2)
+            nome_fornecedora_aval = col_forn.selectbox(
                 "Fornecedora", options=list(opcoes_fornecedora_aval.keys()), key="fornecedora_aval_sel"
             )
-            data_avaliacao = st.date_input(
-                "Data da avaliação", key="data_aval", **_padrao("data_aval", value=hoje_brasil())
+            data_avaliacao = col_data.date_input(
+                "Data da avaliação", key="data_aval", format="DD/MM/YYYY", **_padrao("data_aval", value=hoje_brasil())
             )
 
             config_nova, erro_config_nova = _bloco_propostas(f"prop_nova_{st.session_state.avaliacao_version}")
@@ -1146,9 +1167,9 @@ with aba_avaliacao:
             itens_avaliacao = st.data_editor(
                 df_nova,
                 num_rows="dynamic",
-                use_container_width=True,
+                width="stretch",
                 key=f"editor_avaliacao_{st.session_state.avaliacao_version}",
-                column_config=_config_colunas_avaliacao(),
+                column_config=_config_colunas_avaliacao(nomes_tipo_peca),
             )
             st.caption(
                 "Preencha o valor de cada peça aprovada nas propostas marcadas acima (a coluna da "
@@ -1196,157 +1217,154 @@ with aba_avaliacao:
                         executar, avaliacao_id, itens_aval_validos, tipo_peca_por_nome, config_nova
                     )
 
-                rascunhos.registrado("avaliacao", dados_rasc_nova)
-                st.success(f"Avaliação #{avaliacao_id} salva com {len(itens_aval_validos)} peça(s).")
+                st.session_state["aval_salva"] = {
+                    "texto": f"Avaliação #{avaliacao_id} salva com {len(itens_aval_validos)} peça(s).",
+                    "rotulo": f"Baixar PDF (proposta {_nomes_propostas(config_nova)})",
+                    "pdf": gerar_pdf_avaliacao(
+                        nome_fornecedora_aval, data_avaliacao, itens_para_pdf, config_nova
+                    ),
+                    "arquivo": f"proposta_avaliacao_{avaliacao_id}.pdf",
+                }
+                # formulário em branco para a próxima (e as outras abas já mostram esta)
+                rascunhos.apagar("avaliacao")
+                _limpar_avaliacao_nova()
+                st.rerun()
 
-                pdf_bytes = gerar_pdf_avaliacao(nome_fornecedora_aval, data_avaliacao, itens_para_pdf, config_nova)
-                st.download_button(
-                    f"Baixar PDF (proposta {_nomes_propostas(config_nova)})",
-                    data=pdf_bytes,
-                    file_name=f"proposta_avaliacao_{avaliacao_id}.pdf",
-                    mime="application/pdf",
-                )
 
-        st.divider()
-        st.subheader("Avaliações recentes")
-
-        avaliacoes = run_query(
-            """
-            SELECT a.id, f.nome AS fornecedora, a.data_avaliacao, a.status, a.proposta_aceita,
-                   a.envia_a_vista, a.envia_parcelada, a.parcelada_qtd,
-                   a.parcelada_primeira_dias_uteis, a.parcelada_intervalo,
-                   COUNT(ai.id) FILTER (WHERE ai.aprovada) AS aprovadas,
-                   COUNT(ai.id) FILTER (WHERE NOT ai.aprovada) AS reprovadas,
-                   COALESCE(SUM(ai.valor_a_vista) FILTER (WHERE ai.aprovada), 0) AS total_a_vista,
-                   COALESCE(SUM(ai.valor_parcelado) FILTER (WHERE ai.aprovada), 0) AS total_parcelado
-            FROM avaliacao a
-            JOIN fornecedora f ON f.id = a.fornecedora_id
-            LEFT JOIN avaliacao_item ai ON ai.avaliacao_id = a.id
-            GROUP BY a.id, f.nome
-            ORDER BY a.data_avaliacao DESC, a.id DESC
-            LIMIT 30
-            """
-        )
-
-        if avaliacoes:
-            nomes_aceita = {"a_vista": "À vista", "parcelada": "Parcelada"}
-            st.dataframe(
-                [
-                    {
-                        "Avaliação": f"#{a['id']}",
-                        "Fornecedora": a["fornecedora"],
-                        "Data": fmt_data(a["data_avaliacao"]),
-                        "Situação": a["status"],
-                        "Propostas enviadas": _nomes_propostas(a).capitalize(),
-                        "Aprovadas": a["aprovadas"],
-                        "Reprovadas": a["reprovadas"],
-                        "Total à vista": brl(a["total_a_vista"]) if a["envia_a_vista"] else "—",
-                        "Total parcelado": brl(a["total_parcelado"]) if a["envia_parcelada"] else "—",
-                        "Proposta aceita": nomes_aceita.get(a["proposta_aceita"], "—"),
-                    }
-                    for a in avaliacoes
-                ],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            opcoes_aval = {
-                f"Avaliação #{a['id']} — {a['fornecedora']} — {a['data_avaliacao']} ({a['status']})": a
+def avaliacoes_feitas():
+    avaliacoes = run_query(
+        """
+        SELECT a.id, f.nome AS fornecedora, a.data_avaliacao, a.status, a.proposta_aceita,
+               a.envia_a_vista, a.envia_parcelada, a.parcelada_qtd,
+               a.parcelada_primeira_dias_uteis, a.parcelada_intervalo,
+               COUNT(ai.id) FILTER (WHERE ai.aprovada) AS aprovadas,
+               COUNT(ai.id) FILTER (WHERE NOT ai.aprovada) AS reprovadas,
+               COALESCE(SUM(ai.valor_a_vista) FILTER (WHERE ai.aprovada), 0) AS total_a_vista,
+               COALESCE(SUM(ai.valor_parcelado) FILTER (WHERE ai.aprovada), 0) AS total_parcelado
+        FROM avaliacao a
+        JOIN fornecedora f ON f.id = a.fornecedora_id
+        LEFT JOIN avaliacao_item ai ON ai.avaliacao_id = a.id
+        GROUP BY a.id, f.nome
+        ORDER BY a.data_avaliacao DESC, a.id DESC
+        LIMIT 30
+        """
+    )
+    if avaliacoes:
+        nomes_aceita = {"a_vista": "À vista", "parcelada": "Parcelada"}
+        st.dataframe(
+            [
+                {
+                    "Avaliação": f"#{a['id']}",
+                    "Fornecedora": a["fornecedora"],
+                    "Data": fmt_data(a["data_avaliacao"]),
+                    "Situação": a["status"],
+                    "Propostas enviadas": _nomes_propostas(a).capitalize(),
+                    "Aprovadas": a["aprovadas"],
+                    "Reprovadas": a["reprovadas"],
+                    "Total à vista": brl(a["total_a_vista"]) if a["envia_a_vista"] else "—",
+                    "Total parcelado": brl(a["total_parcelado"]) if a["envia_parcelada"] else "—",
+                    "Proposta aceita": nomes_aceita.get(a["proposta_aceita"], "—"),
+                }
                 for a in avaliacoes
-            }
-            escolha_aval = st.selectbox("Selecionar avaliação", options=list(opcoes_aval.keys()))
-            aval_selecionada = opcoes_aval[escolha_aval]
-
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                itens_aval_download = run_query(
-                    """
-                    SELECT ai.descricao, ai.marca, tp.nome AS tipo_peca, ai.tamanho, ai.aprovada,
-                           ai.valor_a_vista, ai.valor_parcelado, ai.observacao
-                    FROM avaliacao_item ai
-                    LEFT JOIN tipo_peca tp ON tp.id = ai.tipo_peca_id
-                    WHERE ai.avaliacao_id = %s
-                    ORDER BY ai.id
-                    """,
-                    (aval_selecionada["id"],),
-                )
-                pdf_bytes_download = gerar_pdf_avaliacao(
-                    aval_selecionada["fornecedora"],
-                    aval_selecionada["data_avaliacao"],
-                    itens_aval_download,
-                    aval_selecionada,
-                    aval_selecionada["proposta_aceita"],
-                )
-                st.download_button(
-                    "Baixar PDF",
-                    data=pdf_bytes_download,
-                    file_name=f"proposta_avaliacao_{aval_selecionada['id']}.pdf",
-                    mime="application/pdf",
-                    key=f"pdf_{aval_selecionada['id']}",
-                )
-            with col2:
-                if aval_selecionada["status"] == "pendente":
-                    if st.button("Editar", key=f"editar_{aval_selecionada['id']}"):
-                        st.session_state.editando_avaliacao_id = aval_selecionada["id"]
-                        st.rerun()
-            with col3:
-                if aval_selecionada["status"] == "pendente":
-                    if st.button("Marcar como recusada", key=f"recusar_{aval_selecionada['id']}"):
-                        run_query(
-                            "UPDATE avaliacao SET status = 'recusada' WHERE id = %s",
-                            (aval_selecionada["id"],),
-                            fetch=False,
-                        )
-                        st.success("Avaliação marcada como recusada.")
-                        st.rerun()
-
-            # ---- excluir avaliação (pendente ou recusada) ----
-            mensagem_aval_excluida = st.session_state.pop("aval_excluida", None)
-            if mensagem_aval_excluida:
-                st.success(mensagem_aval_excluida)
-            if aval_selecionada["status"] in ("pendente", "recusada"):
-                with st.expander(f"Excluir a avaliação #{aval_selecionada['id']}"):
-                    st.caption("A avaliação e as peças dela são apagadas. Isso não pode ser desfeito.")
-                    confirma_aval = st.checkbox(
-                        f"Confirmo: excluir a avaliação #{aval_selecionada['id']}",
-                        key=f"excluir_aval_ok_{aval_selecionada['id']}",
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+        opcoes_aval = {
+            f"Avaliação #{a['id']} — {a['fornecedora']} — {fmt_data(a['data_avaliacao'])} ({a['status']})": a
+            for a in avaliacoes
+        }
+        escolha_aval = st.selectbox("Selecionar avaliação", options=list(opcoes_aval.keys()), key="aval_sel")
+        aval_selecionada = opcoes_aval[escolha_aval]
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            itens_aval_download = run_query(
+                """
+                SELECT ai.descricao, ai.marca, tp.nome AS tipo_peca, ai.tamanho, ai.aprovada,
+                       ai.valor_a_vista, ai.valor_parcelado, ai.observacao
+                FROM avaliacao_item ai
+                LEFT JOIN tipo_peca tp ON tp.id = ai.tipo_peca_id
+                WHERE ai.avaliacao_id = %s
+                ORDER BY ai.id
+                """,
+                (aval_selecionada["id"],),
+            )
+            pdf_bytes_download = gerar_pdf_avaliacao(
+                aval_selecionada["fornecedora"],
+                aval_selecionada["data_avaliacao"],
+                itens_aval_download,
+                aval_selecionada,
+                aval_selecionada["proposta_aceita"],
+            )
+            st.download_button(
+                "Baixar PDF",
+                data=pdf_bytes_download,
+                file_name=f"proposta_avaliacao_{aval_selecionada['id']}.pdf",
+                mime="application/pdf",
+                key=f"pdf_{aval_selecionada['id']}",
+            )
+        with col2:
+            if aval_selecionada["status"] == "pendente":
+                if st.button("Editar", key=f"editar_{aval_selecionada['id']}"):
+                    st.session_state.editando_avaliacao_id = aval_selecionada["id"]
+                    abrir("aval_nova")
+                    st.rerun()
+        with col3:
+            if aval_selecionada["status"] == "pendente":
+                if st.button("Marcar como recusada", key=f"recusar_{aval_selecionada['id']}"):
+                    run_query(
+                        "UPDATE avaliacao SET status = 'recusada' WHERE id = %s",
+                        (aval_selecionada["id"],),
+                        fetch=False,
                     )
-                    if st.button(
-                        "Excluir avaliação", disabled=not confirma_aval,
-                        key=f"excluir_aval_{aval_selecionada['id']}",
-                    ):
-                        if excluir_avaliacao(aval_selecionada["id"]):
-                            if st.session_state.get("editando_avaliacao_id") == aval_selecionada["id"]:
-                                _sair_da_edicao()
-                            st.session_state["aval_excluida"] = f"Avaliação #{aval_selecionada['id']} excluída."
-                        else:
-                            st.session_state["aval_excluida"] = (
-                                "A avaliação não pôde ser excluída (talvez tenha sido aceita nesse meio-tempo)."
-                            )
-                        st.rerun()
-            elif aval_selecionada["status"] == "aceita":
-                st.caption(
-                    "Avaliação aceita não pode ser excluída. Para isso, desfaça a compra dela na aba "
-                    "Registrar compra (seção Excluir ou desfazer compra); ela volta a ficar pendente."
+                    st.success("Avaliação marcada como recusada.")
+                    st.rerun()
+        # ---- excluir avaliação (pendente ou recusada) ----
+        mensagem_aval_excluida = st.session_state.pop("aval_excluida", None)
+        if mensagem_aval_excluida:
+            st.success(mensagem_aval_excluida)
+        if aval_selecionada["status"] in ("pendente", "recusada"):
+            with st.expander(f"Excluir a avaliação #{aval_selecionada['id']}"):
+                st.caption("A avaliação e as peças dela são apagadas. Isso não pode ser desfeito.")
+                confirma_aval = st.checkbox(
+                    f"Confirmo: excluir a avaliação #{aval_selecionada['id']}",
+                    key=f"excluir_aval_ok_{aval_selecionada['id']}",
                 )
-        else:
-            st.info("Nenhuma avaliação registrada ainda.")
+                if st.button(
+                    "Excluir avaliação", disabled=not confirma_aval,
+                    key=f"excluir_aval_{aval_selecionada['id']}",
+                ):
+                    if excluir_avaliacao(aval_selecionada["id"]):
+                        if st.session_state.get("editando_avaliacao_id") == aval_selecionada["id"]:
+                            _sair_da_edicao()
+                        st.session_state["aval_excluida"] = f"Avaliação #{aval_selecionada['id']} excluída."
+                    else:
+                        st.session_state["aval_excluida"] = (
+                            "A avaliação não pôde ser excluída (talvez tenha sido aceita nesse meio-tempo)."
+                        )
+                    st.rerun()
+        elif aval_selecionada["status"] == "aceita":
+            st.caption(
+                "Avaliação aceita não pode ser excluída. Para isso, desfaça a compra dela em "
+                "Excluir ou desfazer compra; ela volta a ficar pendente."
+            )
+    else:
+        st.info("Nenhuma avaliação registrada ainda.")
+
 
 # ================================================================
-# Aba: Pagar fornecedoras (pagamento + vencimentos das parcelas)
+# Pagamentos
 # ================================================================
-with aba_pagar:
+def pagar_fornecedoras():
     renderizar_pagar_fornecedora()
 
-    # ---- vencimentos e parcelas das compras em aberto ----
+
+def alterar_vencimentos():
+    st.caption("Mude vencimentos, valores ou o número de parcelas das compras em aberto.")
     em_aberto = compras_em_aberto()
-    if em_aberto:
-        st.divider()
-        st.subheader("Alterar vencimento de parcelas")
-        st.caption(
-            "Para compras em aberto: mude vencimentos, valores ou o número de parcelas. "
-            "Parcelas já pagas não mudam."
-        )
+    if not em_aberto:
+        st.success("Nenhuma compra com parcela em aberto.")
+    else:
 
         mensagem_parc = st.session_state.pop("reparc_sucesso", None)
         if mensagem_parc:
@@ -1363,23 +1381,13 @@ with aba_pagar:
         pagas = [p for p in parcelas_atuais if p["status"] == "pago"]
         pendentes = [p for p in parcelas_atuais if p["status"] == "pendente"]
 
-        st.dataframe(
-            [
-                {
-                    "Parcela": f"{p['numero']}/{len(parcelas_atuais)}",
-                    "Vencimento": fmt_data(p["data_vencimento"]),
-                    "Valor": brl(p["valor"]),
-                    "Situação": "Paga" if p["status"] == "pago" else "Em aberto",
-                    "Paga em": fmt_data(p["data_pagamento"]) if p["status"] == "pago" else "—",
-                }
-                for p in parcelas_atuais
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
-
         restante = sum((dec(p["valor"]) for p in pendentes), dec(0))
-        st.markdown(f"**Em aberto: {brl(restante)}** em {len(pendentes)} parcela(s).")
+        st.markdown(
+            f"**Em aberto: {brl(restante)}** em {len(pendentes)} parcela(s)."
+            + (" Já pagas (não mudam): "
+               + ", ".join(f"{p['numero']}/{len(parcelas_atuais)} de {brl(p['valor'])} em {fmt_data(p['data_pagamento'])}"
+                           for p in pagas) + "." if pagas else "")
+        )
         versao_reparc = st.session_state.setdefault("reparc_versao", 0)
         data_minima = min([compra_reparc["data_aceite"]] + [p["data_vencimento"] for p in pendentes])
         novas_parcelas, erro_reparc = editor_parcelas(
@@ -1419,8 +1427,13 @@ with aba_pagar:
                 st.rerun()
 
 
-# ================================================================
-# Aba: Controle de pagamentos (peças)
-# ================================================================
-with aba_pagamentos:
+def controle_pagamentos():
     renderizar_controle_pagamentos()
+
+
+def pagamentos_feitos():
+    renderizar_pagamentos_feitos()
+
+
+def cobrancas():
+    renderizar_cobrancas()

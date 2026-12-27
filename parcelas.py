@@ -166,7 +166,7 @@ def editor_parcelas(total, data_minima, chave, quantidade_padrao=1, vencimento_p
                 ]
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
             num_rows="fixed",
             disabled=["numero"],
             key=f"{chave}_tabela_{quantidade}_{primeiro}_{intervalo}_{total}_{bool(usar_iniciais)}",

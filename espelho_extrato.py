@@ -265,19 +265,19 @@ def tela_espelho(bancos, carregar, periodo_padrao, rotulo_plano, gerado_em):
     # ---- barra superior ----
     with st.container(border=True):
         b1, b2, b3, b4, b5 = st.columns([1, 1, 1, 1, 3], vertical_alignment="center")
-        if b1.button("← Voltar", key="esp_voltar", use_container_width=True):
+        if b1.button("← Voltar", key="esp_voltar", width="stretch"):
             del st.session_state["esp_gerado"]
             st.rerun()
         b2.download_button("Excel", data=gerado["xlsx"], file_name=gerado["arquivo"] + ".xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           on_click="ignore", icon=":material/table_view:", use_container_width=True,
+                           on_click="ignore", icon=":material/table_view:", width="stretch",
                            key="esp_baixar_xlsx")
         b3.download_button("PDF", data=gerado["pdf"], file_name=gerado["arquivo"] + ".pdf",
                            mime="application/pdf", on_click="ignore", icon=":material/picture_as_pdf:",
-                           use_container_width=True, key="esp_baixar_pdf")
+                           width="stretch", key="esp_baixar_pdf")
         b4.download_button("CSV", data=gerado["csv"], file_name=gerado["arquivo"] + ".csv",
                            mime="text/csv", on_click="ignore", icon=":material/download:",
-                           use_container_width=True, key="esp_baixar_csv")
+                           width="stretch", key="esp_baixar_csv")
         b5.markdown(f"**{gerado['nome']}** · {fmt_data(gerado['inicio'])} a {fmt_data(gerado['fim'])}")
     if gerado["sem_saldo_inicial"]:
         st.caption("Saldo inicial ainda não informado (considerado R$ 0,00) em "

@@ -81,7 +81,7 @@ def para_data(valor, padrao=None):
 
 
 def restaurar(chave):
-    """Na primeira execução da página nesta sessão, devolve o rascunho salvo
+    """Na primeira execução da aba (ao abrir), devolve o rascunho salvo
     (dict) se houver; nas outras, None. Assim o rascunho só preenche o
     formulário uma vez, e o que for digitado depois não é sobrescrito."""
     estado = _estado()
@@ -103,6 +103,13 @@ def restaurar(chave):
     estado["hash"][chave] = hashlib.sha1(_serializar(dados).encode()).hexdigest()
     estado["meta"][chave] = linhas[0]["atualizado_em"]
     return dados
+
+
+def reabrir(*chaves):
+    """A aba do formulário foi fechada e aberta de novo: o próximo restaurar()
+    volta a buscar o rascunho no banco."""
+    for chave in chaves:
+        _estado()["restaurado"].discard(chave)
 
 
 def salvar(chave, dados, vazio=False):

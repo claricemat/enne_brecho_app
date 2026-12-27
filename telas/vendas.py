@@ -1,3 +1,5 @@
+"""Janela Vendas: cada função é uma sub-janela (ver menu.py)."""
+
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -6,14 +8,10 @@ import streamlit as st
 
 import rascunhos
 from db import run_query, transacao
-from branding import aplicar_logo
-from auth import exigir_login, botao_logout
 from controle_vendas import (
     FORMA_FIADO,
     FORMAS_RECEBIMENTO,
     FORMAS_VENDA,
-    SQL_FORMAS_DA_VENDA,
-    detalhe_formas,
     rotulo_formas,
     RecebimentoInvalidoError,
     chave_cliente,
@@ -21,6 +19,7 @@ from controle_vendas import (
     desfazer_entrega,
     distribuir_pagamento,
     excluir_recebimento,
+    historico,
     marcar_entregues,
     pecas_fiado_da_cliente,
     recebido_no_periodo,
@@ -41,27 +40,28 @@ from devolucoes import (
     registrar_devolucao,
     valores_sugeridos,
 )
+from exportacao_vendas import gerar_excel_vendas
 from contas_ui import carregar_contas_e_padroes, seletor_conta
 from formatacao import brl, fmt_data, hoje_brasil
+from navegacao import refazer_aba
 from parcelas import dec
 
-st.set_page_config(page_title="Vendas", page_icon="assets/icone_coracao.png", layout="wide")
-aplicar_logo()
-exigir_login()
-botao_logout()
-st.title("Vendas")
-
-if "venda_version" not in st.session_state:
-    st.session_state.venda_version = 0
-
-mensagem_venda = st.session_state.pop("venda_sucesso", None)
-
-aba_venda, aba_fiado, aba_entregas, aba_devolucao = st.tabs(
-    ["Registrar venda", "Cliente fiel (fiado)", "Entregas online", "Devolução de peças"]
-)
+ALTURA_SACOLA = 350  # a tabela de peças e a sacola ficam lado a lado, da mesma altura
 
 
-def _aba_registrar_venda():
+def _mensagem(chave):
+    """Mostra (uma vez) a mensagem de sucesso guardada antes do st.rerun()."""
+    texto = st.session_state.pop(chave, None)
+    if texto:
+        st.success(texto)
+
+
+# ----------------------------------------------------------------
+# Registrar venda
+# ----------------------------------------------------------------
+def registrar_venda():
+    _mensagem("venda_sucesso")
+    st.session_state.setdefault("venda_version", 0)
     produtos = run_query(
         """
         SELECT p.id, p.descricao, p.marca, tp.nome AS tipo_peca, p.tamanho, p.preco_venda
@@ -105,112 +105,12 @@ def _aba_registrar_venda():
     # o banco devolve Decimal; a tabela e o desconto trabalham com número comum (float)
     df_estoque["preco_venda"] = pd.to_numeric(df_estoque["preco_venda"], errors="coerce").fillna(0.0).astype(float)
     df_estoque.insert(0, "vender", df_estoque["id"].isin(sacola))
-    df_estoque["preco_vendido"] = [
-        sacola.get(pid, preco) for pid, preco in zip(df_estoque["id"], df_estoque["preco_venda"])
-    ]
 
-    busca = st.text_input(
-        "Buscar peça (por código/ID, descrição ou marca)",
-        placeholder="ex: 42, camisa azul, Farm",
-        help="O código é o número que está na etiqueta. Dá para digitar vários de uma vez: 12, 15, 20. "
-             "As peças marcadas continuam na sacola quando você pesquisa outra coisa.",
-        key=f"venda_busca_{st.session_state.venda_version}",
-    )
-    # cada pesquisa nova abre a tabela "limpa", preenchida a partir da sacola
-    if st.session_state.get("venda_ultima_busca") != busca:
-        st.session_state["venda_ultima_busca"] = busca
-        st.session_state["venda_busca_n"] = st.session_state.get("venda_busca_n", 0) + 1
-
-    if busca:
-        termo = busca.strip()
-        mascara = (
-            df_estoque["descricao"].str.contains(termo, case=False, na=False, regex=False)
-            | df_estoque["marca"].str.contains(termo, case=False, na=False, regex=False)
-        )
-        # números (com ou sem #, separados por vírgula/espaço) filtram pelo código da peça
-        codigos = [t.lstrip("#") for t in re.split(r"[\s,;]+", termo) if t]
-        if codigos and all(c.isdigit() for c in codigos):
-            mascara |= df_estoque["id"].isin({int(c) for c in codigos})
-        df_estoque = df_estoque[mascara].reset_index(drop=True)
-
-    st.caption(
-        "Marque as peças vendidas: elas vão para a sacola da venda (logo abaixo) e continuam lá "
-        "quando você pesquisa outra peça. O preço vem pré-preenchido com o preço de venda, "
-        "mas pode ser ajustado (ex: negociação item a item)."
-    )
-
-    if df_estoque.empty:
-        st.warning("Nenhuma peça em estoque bate com essa busca.")
-    else:
-        editado = st.data_editor(
-            df_estoque,
-            use_container_width=True,
-            hide_index=True,
-            disabled=["id", "descricao", "marca", "tipo_peca", "tamanho", "preco_venda"],
-            key=(
-                f"editor_venda_{st.session_state.venda_version}_{versao_sacola}_"
-                f"{st.session_state['venda_busca_n']}"
-            ),
-            column_config={
-                "vender": st.column_config.CheckboxColumn("Vender?"),
-                "marca": st.column_config.TextColumn("Marca"),
-                "preco_vendido": st.column_config.NumberColumn(
-                    "Preço vendido (R$)", min_value=0.0, step=0.01, format="%.2f"
-                ),
-            },
-        )
-        # atualiza a sacola só com as peças que estão na tela; as outras ficam como estão
-        for _, linha in editado.iterrows():
-            pid = int(linha["id"])
-            if bool(linha["vender"]):
-                sacola[pid] = _preco(linha["preco_vendido"], linha["preco_venda"])
-            else:
-                sacola.pop(pid, None)
-
-    # ---- a sacola ----
-    if sacola:
-        st.subheader(f"Sacola desta venda — {len(sacola)} peça(s)")
-        conteudo = tuple(sorted(sacola.items()))
-        tabela_sacola = st.data_editor(
-            pd.DataFrame(
-                [
-                    {
-                        "manter": True,
-                        "id": pid,
-                        "descricao": produto_por_id[pid]["descricao"],
-                        "marca": produto_por_id[pid]["marca"] or "",
-                        "tamanho": produto_por_id[pid]["tamanho"] or "",
-                        "preco_vendido": preco,
-                    }
-                    for pid, preco in sacola.items()
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-            num_rows="fixed",
-            disabled=["id", "descricao", "marca", "tamanho"],
-            key=f"sacola_{st.session_state.venda_version}_{hash(conteudo)}",
-            column_config={
-                "manter": st.column_config.CheckboxColumn("Na sacola?", help="Desmarque para tirar a peça da venda."),
-                "id": st.column_config.NumberColumn("Código", format="%d"),
-                "descricao": st.column_config.TextColumn("Descrição"),
-                "marca": st.column_config.TextColumn("Marca"),
-                "tamanho": st.column_config.TextColumn("Tamanho"),
-                "preco_vendido": st.column_config.NumberColumn("Preço vendido (R$)", min_value=0.0, step=0.01, format="%.2f"),
-            },
-        )
-        nova_sacola = {
-            int(l["id"]): _preco(l["preco_vendido"], produto_por_id[int(l["id"])]["preco_venda"] or 0)
-            for _, l in tabela_sacola.iterrows()
-            if bool(l["manter"])
-        }
-        if st.button("Esvaziar sacola", key=f"venda_esvaziar_{st.session_state.venda_version}"):
-            nova_sacola = {}
-        if nova_sacola != sacola:
-            # mudou pela sacola: refaz a tela para a tabela de cima mostrar o mesmo
-            st.session_state["venda_sacola"] = nova_sacola
-            st.session_state["venda_sacola_versao"] = versao_sacola + 1
-            st.rerun()
+    col_pecas, col_sacola = st.columns([3, 2], gap="medium")
+    with col_pecas:
+        _escolher_pecas(df_estoque, sacola, versao_sacola, _preco)
+    with col_sacola:
+        _mostrar_sacola(sacola, produto_por_id, versao_sacola)
 
     rascunhos.salvar(
         "venda_sacola", {"sacola": {str(pid): preco for pid, preco in sacola.items()}}, vazio=not sacola
@@ -229,7 +129,7 @@ def _aba_registrar_venda():
 
     v = st.session_state.venda_version
     hoje = hoje_brasil()
-    col_data, _ = st.columns(2)
+    col_data, col3, col4, col_canal = st.columns(4)
     data_venda = col_data.date_input(
         "Data da venda", value=hoje, max_value=hoje, format="DD/MM/YYYY", key=f"venda_data_{v}",
         help="Já vem com a data de hoje. Para lançar uma venda de outro dia, escolha uma data anterior.",
@@ -244,7 +144,6 @@ def _aba_registrar_venda():
     nomes_receita = list(opcoes_receita.keys())
     indice_padrao = nomes_receita.index("Venda de peças") if "Venda de peças" in nomes_receita else 0
 
-    col3, col4 = st.columns(2)
     desconto = dec(col3.number_input("Desconto (R$)", min_value=0.0, step=0.01, value=0.0, format="%.2f",
                                      key=f"venda_desconto_{v}"))
     if nomes_receita:
@@ -256,9 +155,6 @@ def _aba_registrar_venda():
 
     subtotal = dec(sum(dec(p) for p in selecionados["preco_vendido"]))
     valor_total = max(subtotal - desconto, dec(0))
-    if not selecionados.empty:
-        st.metric("Total da venda", brl(valor_total), f"desconto {brl(desconto)}")
-
     # ---- pagamento (uma forma, ou dividido em duas), com a conta/caixa onde o dinheiro entrou ----
     erro_pagamento = None
     contas_fin, padroes_fin = carregar_contas_e_padroes()
@@ -268,9 +164,9 @@ def _aba_registrar_venda():
         help="Ex.: a cliente paga uma parte no Pix e o resto em dinheiro.",
     )
     ajuda_forma = (f"\"{FORMA_FIADO}\" é a venda fiado: a cliente paga depois. "
-                   "Acompanhe e registre os pagamentos na aba Cliente fiel (fiado).")
+                   "Acompanhe em Vendas › Quem está devendo e registre os pagamentos em Receber pagamento.")
+    col_f1, col_f2, col_cliente = st.columns(3)
     if dividir and valor_total >= dec("0.02"):
-        col_f1, col_f2 = st.columns(2)
         forma1 = col_f1.selectbox("Forma 1", FORMAS_VENDA, key=f"venda_forma_{v}", help=ajuda_forma)
         valor1 = dec(col_f1.number_input(
             "Valor na forma 1 (R$)", min_value=0.01, max_value=float(valor_total - dec("0.01")),
@@ -290,7 +186,6 @@ def _aba_registrar_venda():
         else:
             erro_pagamento = erro1 or erro2
     else:
-        col_f1, col_f2 = st.columns(2)
         forma1 = col_f1.selectbox("Forma de pagamento", FORMAS_VENDA, key=f"venda_forma_{v}", help=ajuda_forma)
         conta1, erro_pagamento = seletor_conta(forma1, contas_fin, padroes_fin, f"venda_conta1_{v}", coluna=col_f2)
         pagamentos = [(forma1, valor_total)]
@@ -298,38 +193,43 @@ def _aba_registrar_venda():
     forma_pagamento = rotulo_formas(pagamentos)
 
     # ---- canal e cliente ----
-    col1, col2 = st.columns(2)
-    canal_rotulo = col1.radio("Onde foi a venda", ["Na loja", "Online"], horizontal=True, key=f"venda_canal_{v}")
+    canal_rotulo = col_canal.radio("Onde foi a venda", ["Na loja", "Online"], horizontal=True, key=f"venda_canal_{v}")
     canal = "online" if canal_rotulo == "Online" else "loja"
     entregue = None
     if canal == "online":
-        entregue = col2.checkbox(
+        entregue = col_canal.checkbox(
             "Já foi entregue", value=False, key=f"venda_entregue_{v}",
-            help="Se ainda não foi, a venda fica na aba Entregas online até ser marcada como entregue.",
+            help="Se ainda não foi, a venda fica em Entregas pendentes até ser marcada como entregue.",
         )
 
     fiado = any(forma == FORMA_FIADO for forma, _ in pagamentos)
     if fiado:
         NOVA_CLIENTE = "+ Nova cliente…"
         conhecidas = clientes_fiel()
-        escolha_cliente = st.selectbox(
+        escolha_cliente = col_cliente.selectbox(
             "Cliente (obrigatório no fiado)", conhecidas + [NOVA_CLIENTE],
             index=None if conhecidas else 0, placeholder="Escolha a cliente",
             key=f"venda_cliente_fiel_{v}",
         )
         if escolha_cliente == NOVA_CLIENTE:
-            cliente = st.text_input("Nome da nova cliente", key=f"venda_cliente_nova_{v}")
+            cliente = col_cliente.text_input("Nome da nova cliente", key=f"venda_cliente_nova_{v}")
         else:
             cliente = escolha_cliente or ""
     else:
-        cliente = st.text_input("Cliente (opcional)", key=f"venda_cliente_{v}")
+        cliente = col_cliente.text_input("Cliente (opcional)", key=f"venda_cliente_{v}")
     cliente = " ".join(str(cliente or "").split())
 
     if erro_pagamento:
         st.error(erro_pagamento)
     if fiado and not cliente:
         st.info("Informe a cliente para registrar uma venda em Cliente fiel.")
-    if st.button("Registrar venda", type="primary",
+    col_total, col_botao = st.columns([3, 1], vertical_alignment="center")
+    if not selecionados.empty:
+        col_total.markdown(
+            f"### Total da venda: {brl(valor_total)}"
+            + (f"  \n:gray[já com desconto de {brl(desconto)}]" if desconto else "")
+        )
+    if col_botao.button("Registrar venda", type="primary", key="venda_registrar", width="stretch",
                  disabled=selecionados.empty or (fiado and not cliente) or bool(erro_pagamento)):
         if venda_retroativa:
             # meio-dia no horário de Brasília: a venda nunca "escorrega" para outro dia
@@ -405,50 +305,204 @@ def _aba_registrar_venda():
         st.rerun()
 
 
-def _vendas_recentes():
-    st.divider()
-    st.subheader("Vendas recentes")
-    vendas = run_query(
-        """
-        SELECT v.id, v.data_venda, v.cliente, v.forma_pagamento, v.desconto, v.valor_total,
-               v.canal, v.entregue, """ + SQL_FORMAS_DA_VENDA + """ AS formas,
-               COALESCE((SELECT SUM(d.valor_devolvido) FROM devolucao d WHERE d.venda_id = v.id), 0) AS devolvido,
-               pc.nome AS tipo_receita
-        FROM venda v
-        LEFT JOIN plano_contas pc ON pc.id = v.plano_conta_id
-        ORDER BY v.data_venda DESC, v.id DESC LIMIT 30
-        """
+def _escolher_pecas(df_estoque, sacola, versao_sacola, preco):
+    """Pesquisa e tabela das peças em estoque; marcar uma peça a coloca na sacola."""
+    busca = st.text_input(
+        "Buscar peça (por código/ID, descrição ou marca)",
+        placeholder="ex: 42, camisa azul, Farm",
+        help="O código é o número que está na etiqueta. Dá para digitar vários de uma vez: 12, 15, 20. "
+             "As peças marcadas continuam na sacola quando você pesquisa outra coisa.",
+        key=f"venda_busca_{st.session_state.venda_version}",
     )
-    if vendas:
-        st.dataframe(
-            [
-                {
-                    "Venda": f"#{v['id']}",
-                    "Data": fmt_data(v["data_venda"]),
-                    "Cliente": v["cliente"] or "",
-                    "Forma de pagamento": detalhe_formas(v["formas"], v["forma_pagamento"] or ""),
-                    "Canal": "Online" if v["canal"] == "online" else "Loja",
-                    "Entrega": ("Entregue" if v["entregue"] else "Não entregue") if v["canal"] == "online" else "—",
-                    "Desconto": brl(v["desconto"]),
-                    "Valor total": brl(v["valor_total"]),
-                    "Devolvido": brl(v["devolvido"]) if v["devolvido"] else "—",
-                    "Tipo de receita": v["tipo_receita"] or "",
-                }
-                for v in vendas
-            ],
-            use_container_width=True,
-            hide_index=True,
+    # cada pesquisa nova abre a tabela "limpa", preenchida a partir da sacola
+    if st.session_state.get("venda_ultima_busca") != busca:
+        st.session_state["venda_ultima_busca"] = busca
+        st.session_state["venda_busca_n"] = st.session_state.get("venda_busca_n", 0) + 1
+
+    if busca:
+        termo = busca.strip()
+        mascara = (
+            df_estoque["descricao"].str.contains(termo, case=False, na=False, regex=False)
+            | df_estoque["marca"].str.contains(termo, case=False, na=False, regex=False)
         )
+        # números (com ou sem #, separados por vírgula/espaço) filtram pelo código da peça
+        codigos = [t.lstrip("#") for t in re.split(r"[\s,;]+", termo) if t]
+        if codigos and all(c.isdigit() for c in codigos):
+            mascara |= df_estoque["id"].isin({int(c) for c in codigos})
+        df_estoque = df_estoque[mascara].reset_index(drop=True)
+
+    if df_estoque.empty:
+        st.warning("Nenhuma peça em estoque bate com essa busca.")
+        return
+    editado = st.data_editor(
+        df_estoque,
+        width="stretch",
+        height=ALTURA_SACOLA - 86,
+        hide_index=True,
+        disabled=["id", "descricao", "marca", "tipo_peca", "tamanho", "preco_venda"],
+        key=(
+            f"editor_venda_{st.session_state.venda_version}_{versao_sacola}_"
+            f"{st.session_state.get('venda_busca_n', 0)}"
+        ),
+        column_order=["vender", "id", "descricao", "marca", "tamanho", "preco_venda", "tipo_peca"],
+        column_config={
+            "vender": st.column_config.CheckboxColumn("Vender?", width="small"),
+            "id": st.column_config.NumberColumn("Código", format="%d", width="small"),
+            "descricao": st.column_config.TextColumn("Descrição"),
+            "marca": st.column_config.TextColumn("Marca", width="small"),
+            "tamanho": st.column_config.TextColumn("Tam.", width="small"),
+            "preco_venda": st.column_config.NumberColumn("Preço (R$)", format="%.2f", width="small"),
+            "tipo_peca": st.column_config.TextColumn("Tipo"),
+        },
+    )
+    # atualiza a sacola só com as peças que estão na tela; as outras ficam como estão
+    for _, linha in editado.iterrows():
+        pid = int(linha["id"])
+        if not bool(linha["vender"]):
+            sacola.pop(pid, None)
+        elif pid not in sacola:
+            sacola[pid] = preco(linha["preco_venda"], 0)
 
 
-def _aba_devolucao():
+def _mostrar_sacola(sacola, produto_por_id, versao_sacola):
+    """Peças escolhidas: ajuste do preço vendido de cada uma e botão de tirar."""
+    nova = dict(sacola)
+    with st.container(border=True, height=ALTURA_SACOLA, key="venda_sacola_caixa"):
+        topo, limpar = st.columns([3, 2], vertical_alignment="center")
+        topo.markdown(f"**Sacola — {len(sacola)} peça(s)**")
+        if not sacola:
+            st.caption("Marque as peças vendidas na tabela ao lado. Elas ficam aqui mesmo quando você "
+                       "pesquisa outra peça, e dá para ajustar o preço de cada uma.")
+            return
+        if limpar.button("Esvaziar", icon=":material/delete:", type="tertiary", key="venda_esvaziar"):
+            nova = {}
+        for pid, valor in sacola.items():
+            peca = produto_por_id[pid]
+            c_nome, c_preco, c_tirar = st.columns([5, 4, 1], vertical_alignment="center")
+            detalhes = " · ".join(str(x) for x in (peca["marca"], peca["tamanho"]) if x)
+            c_nome.markdown(f"**#{pid}** {peca['descricao']}" + (f"  \n:gray[{detalhes}]" if detalhes else ""))
+            # a chave leva o preço: se ele mudar por outro caminho, o campo acompanha
+            digitado = c_preco.number_input(
+                "Preço vendido (R$)", min_value=0.0, step=0.01, format="%.2f", value=float(valor),
+                key=f"sacola_preco_{st.session_state.venda_version}_{pid}_{valor}", label_visibility="collapsed",
+            )
+            if c_tirar.button("", icon=":material/close:", type="tertiary", key=f"sacola_tirar_{pid}",
+                              help="Tirar da sacola"):
+                nova.pop(pid, None)
+            elif pid in nova:
+                nova[pid] = float(digitado)
+    if nova != sacola:
+        # mudou pela sacola: refaz a tela para a tabela das peças mostrar o mesmo
+        st.session_state["venda_sacola"] = nova
+        st.session_state["venda_sacola_versao"] = versao_sacola + 1
+        refazer_aba()
+
+
+# ----------------------------------------------------------------
+# Histórico de vendas (com filtros e exportação)
+# ----------------------------------------------------------------
+def _filtrar_vendas(vendas, itens, busca, formas, canais, entregas):
+    """Aplica os filtros da tela. Número busca pelo nº da venda ou código da peça;
+    texto, pela cliente, peça ou marca."""
+    termo = busca.strip()
+    if termo:
+        numeros = [t.lstrip("#") for t in re.split(r"[\s,;]+", termo) if t]
+        if numeros and all(n.isdigit() for n in numeros):
+            alvo = {int(n) for n in numeros}
+            achadas = alvo | {i["venda_id"] for i in itens if i["produto_id"] in alvo}
+        else:
+            t = termo.casefold()
+            achadas = {v["id"] for v in vendas if t in v["cliente"].casefold()} | {
+                i["venda_id"] for i in itens
+                if t in (i["descricao"] or "").casefold() or t in (i["marca"] or "").casefold()
+            }
+        vendas = [v for v in vendas if v["id"] in achadas]
+    if formas:
+        vendas = [v for v in vendas if set(v["lista_formas"]) & set(formas)]
+    if canais:
+        vendas = [v for v in vendas if v["canal"] in canais]
+    if entregas:
+        vendas = [v for v in vendas if v["entrega"] in entregas]
+    return vendas
+
+
+def historico_vendas():
+    hoje = hoje_brasil()
+    c1, c2, c3, c4, c5 = st.columns([3, 3, 2, 2, 2])
+    periodo = c1.date_input("Período", value=(hoje - timedelta(days=90), hoje), format="DD/MM/YYYY",
+                            key="hist_periodo")
+    busca = c2.text_input("Buscar", placeholder="cliente, peça, marca ou nº", key="hist_busca",
+                          help="Nome da cliente, descrição ou marca da peça, nº da venda ou código da peça.")
+    formas = c3.multiselect("Pagamento", FORMAS_VENDA, key="hist_formas", placeholder="Todos")
+    canais = c4.multiselect("Canal", ["Loja", "Online"], key="hist_canais", placeholder="Todos")
+    entregas = c5.multiselect("Entrega", ["Entregue", "Não entregue"], key="hist_entregas", placeholder="Todas",
+                              help="Só as vendas online têm entrega.")
+    if len(periodo) != 2:
+        st.info("Selecione a data inicial e a final do período.")
+        return
+    inicio, fim = periodo
+
+    vendas, itens = historico(inicio, fim)
+    vendas = _filtrar_vendas(vendas, itens, busca, formas, canais, entregas)
+    if not vendas:
+        st.info("Nenhuma venda com esses filtros.")
+        return
+    ids = {v["id"] for v in vendas}
+    itens = [i for i in itens if i["venda_id"] in ids]
+    total = sum((v["valor_total"] for v in vendas), dec(0))
+    devolvido = sum((v["devolvido"] for v in vendas), dec(0))
+
+    resumo, baixar = st.columns([4, 1], vertical_alignment="center")
+    resumo.markdown(
+        f"**{len(vendas)}** venda(s) · **{len(itens)}** peça(s) · total **{brl(total)}**"
+        + (f" · devolvido **{brl(devolvido)}**" if devolvido else "")
+    )
+    baixar.download_button(
+        "Exportar xlsx", data=gerar_excel_vendas(vendas, itens), icon=":material/download:",
+        file_name=f"vendas_{inicio}_a_{fim}.xlsx", key="hist_exportar", on_click="ignore", width="stretch",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    tabela = pd.DataFrame(
+        [
+            {
+                "Venda": v["id"],
+                "Data": v["data"],
+                "Cliente": v["cliente"],
+                "Peças": v["pecas"],
+                "Forma de pagamento": v["forma"],
+                "Canal": v["canal"],
+                "Entrega": v["entrega"],
+                "Desconto": float(v["desconto"]),
+                "Valor total": float(v["valor_total"]),
+                "Devolvido": float(v["devolvido"]),
+                "Tipo de receita": v["tipo_receita"],
+            }
+            for v in vendas
+        ]
+    )
+    # valores continuam números (a tabela ordena certo), só o texto mostrado é em reais
+    st.dataframe(
+        tabela.style.format({"Desconto": brl, "Valor total": brl, "Devolvido": lambda x: brl(x) if x else "—"}),
+        width="stretch",
+        height=460,
+        hide_index=True,
+        column_config={
+            "Venda": st.column_config.NumberColumn(format="#%d", width="small"),
+            "Data": st.column_config.DateColumn(format="DD/MM/YYYY", width="small"),
+            "Peças": st.column_config.TextColumn(width="medium"),
+        },
+    )
+
+
+# ----------------------------------------------------------------
+# Devolução de peças
+# ----------------------------------------------------------------
+def registrar_devolucao_tela():
     st.caption(
-        "Quando a cliente devolve peças: encontre a venda, marque as peças devolvidas e o valor "
+        "Encontre a venda, marque as peças devolvidas e o valor "
         "devolvido a ela. As peças voltam para o estoque e o valor sai da receita na data da devolução."
     )
-    mensagem = st.session_state.pop("devolucao_sucesso", None)
-    if mensagem:
-        st.success(mensagem)
+    _mensagem("devolucao_sucesso")
     versao = st.session_state.setdefault("devolucao_versao", 0)
     hoje = hoje_brasil()
 
@@ -506,8 +560,6 @@ def _aba_devolucao():
         venda_id = opcoes[escolha]
         _formulario_devolucao(venda_id, por_venda[venda_id], versao, hoje)
 
-    _devolucoes_recentes()
-
 
 def _formulario_devolucao(venda_id, itens_venda, versao, hoje):
     venda = itens_venda[0]
@@ -537,7 +589,7 @@ def _formulario_devolucao(venda_id, itens_venda, versao, hoje):
             ]
         ),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         disabled=["codigo", "descricao", "marca", "tamanho", "preco_vendido"],
         key=f"dev_itens_{versao}_{venda_id}",
         column_order=["devolver", "codigo", "descricao", "marca", "tamanho", "preco_vendido", "valor_devolver"],
@@ -615,9 +667,8 @@ def _formulario_devolucao(venda_id, itens_venda, versao, hoje):
             st.rerun()
 
 
-def _devolucoes_recentes():
-    st.divider()
-    st.subheader("Devoluções recentes")
+def devolucoes_feitas():
+    _mensagem("devolucao_sucesso")
     recentes = devolucoes_recentes()
     if not recentes:
         st.info("Nenhuma devolução registrada ainda.")
@@ -637,7 +688,7 @@ def _devolucoes_recentes():
             }
             for d in recentes
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
     canceláveis = {
@@ -673,24 +724,17 @@ def _tabela_pecas_fiado(itens):
             }
             for i in itens
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={"Código": st.column_config.NumberColumn("Código", format="%d")},
     )
 
 
-def _aba_fiado():
-    st.caption(
-        f"Vendas com a forma de pagamento \"{FORMA_FIADO}\" (a venda toda ou só uma parte dela). "
-        "Quando a cliente pagar (tudo ou uma parte), "
-        "registre aqui: o valor abate primeiro as compras mais antigas dela."
-    )
-    mensagem = st.session_state.pop("fiado_sucesso", None)
-    if mensagem:
-        st.success(mensagem)
-    versao = st.session_state.setdefault("fiado_versao", 0)
+# ----------------------------------------------------------------
+# Cliente fiel (fiado)
+# ----------------------------------------------------------------
+def fiado_em_aberto():
     hoje = hoje_brasil()
-
     em_aberto = vendas_fiado_em_aberto()
     por_cliente = resumo_por_cliente(em_aberto)
     total = sum((v["saldo"] for v in em_aberto), dec(0))
@@ -705,7 +749,6 @@ def _aba_fiado():
     if not em_aberto:
         st.success("Nenhuma venda fiado em aberto.")
     else:
-        st.subheader("Quem está devendo")
         st.dataframe(
             [
                 {
@@ -717,11 +760,23 @@ def _aba_fiado():
                 }
                 for g in por_cliente
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
-        st.subheader("Registrar pagamento")
+
+def fiado_receber():
+    st.caption("Quando a cliente pagar (tudo ou uma parte), registre aqui: o valor abate primeiro as compras "
+               "mais antigas dela.")
+    _mensagem("fiado_sucesso")
+    versao = st.session_state.setdefault("fiado_versao", 0)
+    hoje = hoje_brasil()
+
+    em_aberto = vendas_fiado_em_aberto()
+    por_cliente = resumo_por_cliente(em_aberto)
+    if not em_aberto:
+        st.success("Nenhuma venda fiado em aberto.")
+    else:
         opcoes = {f"{g['cliente']} — deve {brl(g['saldo'])}": g for g in por_cliente}
         escolha = st.selectbox("Cliente", list(opcoes), key=f"fiado_cliente_{versao}")
         g = opcoes[escolha]
@@ -756,13 +811,13 @@ def _aba_fiado():
                 }
                 for v in vendas_cliente
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
         pecas_abertas = [i for i in pecas_fiado_da_cliente(g["cliente"]) if i["em_aberto"]]
         if pecas_abertas:
-            st.markdown(f"**Peças que {g['cliente']} levou nessas vendas**")
-            _tabela_pecas_fiado(pecas_abertas)
+            with st.popover(f"Ver as {len(pecas_abertas)} peça(s) dessas vendas"):
+                _tabela_pecas_fiado(pecas_abertas)
 
         if erro_conta and valor > 0:
             st.info(erro_conta)
@@ -785,11 +840,12 @@ def _aba_fiado():
                 st.session_state["fiado_versao"] = versao + 1
                 st.rerun()
 
-    # ---- histórico de peças compradas no fiado (inclusive vendas já quitadas) ----
+
+def fiado_pecas():
     todas_clientes = clientes_fiel()
-    if todas_clientes:
-        st.divider()
-        st.subheader("Peças compradas no fiado")
+    if not todas_clientes:
+        st.info("Nenhuma venda no fiado ainda.")
+    else:
         st.caption("Todas as peças que a cliente levou no fiado, das vendas em aberto e das já quitadas.")
         cliente_hist = st.selectbox("Cliente", todas_clientes, index=None, placeholder="Escolha a cliente",
                                     key="fiado_hist_cliente")
@@ -806,10 +862,13 @@ def _aba_fiado():
                 )
                 _tabela_pecas_fiado(itens_hist)
 
+
+def fiado_recebidos():
+    _mensagem("fiado_sucesso")
     recentes = recebimentos_recentes()
-    if recentes:
-        st.divider()
-        st.subheader("Pagamentos recebidos")
+    if not recentes:
+        st.info("Nenhum pagamento de fiado registrado ainda.")
+    else:
         st.dataframe(
             [
                 {
@@ -823,7 +882,7 @@ def _aba_fiado():
                 }
                 for r in recentes
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
         with st.expander("Excluir um pagamento registrado por engano"):
@@ -839,11 +898,11 @@ def _aba_fiado():
                 st.rerun()
 
 
-def _aba_entregas():
-    st.caption("Vendas online ainda não entregues. Marque as que foram entregues.")
-    mensagem = st.session_state.pop("entrega_sucesso", None)
-    if mensagem:
-        st.success(mensagem)
+# ----------------------------------------------------------------
+# Entregas das vendas online
+# ----------------------------------------------------------------
+def entregas_pendentes():
+    _mensagem("entrega_sucesso")
     versao = st.session_state.setdefault("entrega_versao", 0)
     hoje = hoje_brasil()
 
@@ -869,7 +928,7 @@ def _aba_entregas():
                 ]
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
             num_rows="fixed",
             disabled=["venda", "data", "dias", "cliente", "pecas", "valor"],
             key=f"entregas_{versao}",
@@ -896,10 +955,13 @@ def _aba_entregas():
             st.session_state["entrega_versao"] = versao + 1
             st.rerun()
 
+
+def entregas_feitas():
+    _mensagem("entrega_sucesso")
     entregues = vendas_online(entregue=True, limite=30)
-    if entregues:
-        st.divider()
-        st.subheader("Entregues recentemente")
+    if not entregues:
+        st.info("Nenhuma venda online entregue ainda.")
+    else:
         st.dataframe(
             [
                 {
@@ -912,7 +974,7 @@ def _aba_entregas():
                 }
                 for v in entregues
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
         with st.expander("Marcou como entregue por engano?"):
@@ -922,19 +984,3 @@ def _aba_entregas():
                 desfazer_entrega(opcoes[escolha])
                 st.session_state["entrega_sucesso"] = "A venda voltou para a lista de entregas pendentes."
                 st.rerun()
-
-
-with aba_venda:
-    if mensagem_venda:
-        st.success(mensagem_venda)
-    _aba_registrar_venda()
-    _vendas_recentes()
-
-with aba_fiado:
-    _aba_fiado()
-
-with aba_entregas:
-    _aba_entregas()
-
-with aba_devolucao:
-    _aba_devolucao()

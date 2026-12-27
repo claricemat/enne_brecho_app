@@ -1,6 +1,24 @@
+[client]
+# o menu é o do próprio app (navegacao.py)
+showSidebarNavigation = false
+
 [theme]
 primaryColor = "#D6577A"
-backgroundColor = "#FFF9F7"
-secondaryBackgroundColor = "#FBE4E6"
+backgroundColor = "#FFFBFA"
+secondaryBackgroundColor = "#FBEEF0"
 textColor = "#2B2320"
 font = "sans serif"
+baseRadius = "10px"
+borderColor = "#EBDDDD"
+showWidgetBorder = true
+greenColor = "#1F5C45"
+greenTextColor = "#1F5C45"
+greenBackgroundColor = "#E3EDE8"
+dataframeHeaderBackgroundColor = "#E3EDE8"
+metricValueFontSize = "1.55rem"
+chartCategoricalColors = ["#D6577A", "#1F5C45", "#F4A6B8", "#7FA894", "#7A2E48", "#F2B880"]
+
+[theme.sidebar]
+backgroundColor = "#1F5C45"
+secondaryBackgroundColor = "#2C6E55"
+textColor = "#FFFFFF"

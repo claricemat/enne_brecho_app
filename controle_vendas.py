@@ -215,6 +215,56 @@ def excluir_recebimento(lote):
 
 
 # ----------------------------------------------------------------
+# Histórico de vendas
+# ----------------------------------------------------------------
+def historico(inicio, fim):
+    """Vendas do período (da mais nova para a mais antiga) com as peças de cada uma.
+    Retorna (vendas, itens)."""
+    vendas = run_query(
+        """
+        SELECT v.id, v.data_venda::date AS data, v.cliente, v.forma_pagamento, v.desconto, v.valor_total,
+               v.canal, v.entregue, """ + SQL_FORMAS_DA_VENDA + """ AS formas,
+               COALESCE((SELECT SUM(d.valor_devolvido) FROM devolucao d WHERE d.venda_id = v.id), 0) AS devolvido,
+               pc.nome AS tipo_receita
+        FROM venda v
+        LEFT JOIN plano_contas pc ON pc.id = v.plano_conta_id
+        WHERE v.data_venda::date BETWEEN %s AND %s
+        ORDER BY v.data_venda DESC, v.id DESC
+        """,
+        (inicio, fim),
+    )
+    itens = run_query(
+        """
+        SELECT iv.venda_id, v.data_venda::date AS data, v.cliente, iv.produto_id, p.descricao, p.marca,
+               tp.nome AS tipo_peca, p.tamanho, iv.preco_vendido,
+               EXISTS (SELECT 1 FROM devolucao_item di WHERE di.item_venda_id = iv.id) AS devolvida
+        FROM item_venda iv
+        JOIN venda v ON v.id = iv.venda_id
+        JOIN produto p ON p.id = iv.produto_id
+        LEFT JOIN tipo_peca tp ON tp.id = p.tipo_peca_id
+        WHERE v.data_venda::date BETWEEN %s AND %s
+        ORDER BY v.data_venda DESC, iv.venda_id DESC, iv.id
+        """,
+        (inicio, fim),
+    )
+    pecas = {}
+    for i in itens:
+        pecas.setdefault(i["venda_id"], []).append(f"#{i['produto_id']} {i['descricao']}")
+    for v in vendas:
+        # formas usadas (para filtrar) e o texto que aparece na tabela
+        v["lista_formas"] = [f.split("|", 1)[0] for f in (v["formas"] or "").split(";") if f] or [
+            v["forma_pagamento"] or "Outro"]
+        v["forma"] = detalhe_formas(v["formas"], v["forma_pagamento"] or "")
+        v["pecas"] = ", ".join(pecas.get(v["id"], []))
+        online = v["canal"] == "online"
+        v["entrega"] = ("Entregue" if v["entregue"] else "Não entregue") if online else "—"
+        v["canal"] = "Online" if online else "Loja"
+        v["tipo_receita"] = v["tipo_receita"] or ""
+        v["cliente"] = v["cliente"] or ""
+    return vendas, itens
+
+
+# ----------------------------------------------------------------
 # Entregas das vendas online
 # ----------------------------------------------------------------
 def vendas_online(entregue, limite=200):
