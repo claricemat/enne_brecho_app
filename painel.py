@@ -12,8 +12,8 @@ from db import transacao
 from formatacao import brl, fmt_data, hoje_brasil
 
 ROSA = "#D6577A"
-VINHO = "#7A2E48"
-PALETA = ["#D6577A", "#7A2E48", "#F4A6B8", "#B08BBB", "#F2B880", "#8DB3A6", "#9A8C98", "#E58AA3"]
+VERDE = "#1F5C45"
+PALETA = ["#D6577A", "#1F5C45", "#F4A6B8", "#7FA894", "#7A2E48", "#F2B880", "#B08BBB", "#9A8C98"]
 
 SERIE_DESPESAS = "Despesas a pagar"
 SERIE_FORNECEDORAS = "Fornecedoras a pagar"
@@ -237,7 +237,7 @@ def _grafico_a_pagar_por_dia(dados, inicio, fim):
             color=alt.Color(
                 "serie:N",
                 title=None,
-                scale=alt.Scale(domain=[SERIE_DESPESAS, SERIE_FORNECEDORAS], range=[ROSA, VINHO]),
+                scale=alt.Scale(domain=[SERIE_DESPESAS, SERIE_FORNECEDORAS], range=[ROSA, VERDE]),
                 legend=alt.Legend(orient="top"),
             ),
             tooltip=[
@@ -246,8 +246,8 @@ def _grafico_a_pagar_por_dia(dados, inicio, fim):
                 alt.Tooltip("valor_txt:N", title="Valor"),
             ],
         )
-        .properties(height=320),
-        use_container_width=True,
+        .properties(height=260),
+        width="stretch",
     )
 
 
@@ -272,8 +272,8 @@ def _grafico_vendas_por_dia(dados, inicio, fim):
             y=alt.Y("valor:Q", title="Vendas (R$)", axis=alt.Axis(format="~s")),
             tooltip=[alt.Tooltip("dia_txt:N", title="Dia"), alt.Tooltip("valor_txt:N", title="Vendas")],
         )
-        .properties(height=300),
-        use_container_width=True,
+        .properties(height=260),
+        width="stretch",
     )
 
 
@@ -297,7 +297,7 @@ def _grafico_loja_online(dados):
         linhas.append({"canal": nome, "qtd": int(c["qtd"] or 0), "valor": float(c["valor"] or 0),
                        "valor_txt": brl(c["valor"] or 0)})
     df = pd.DataFrame(linhas)
-    cores = alt.Scale(domain=["Loja", "Online"], range=[ROSA, VINHO])
+    cores = alt.Scale(domain=["Loja", "Online"], range=[ROSA, VERDE])
 
     def barras(campo, titulo, rotulo, formato_eixo):
         base = alt.Chart(df).encode(
@@ -313,10 +313,10 @@ def _grafico_loja_online(dados):
     col_qtd, col_valor = st.columns(2)
     with col_qtd:
         st.caption("Quantidade de vendas")
-        st.altair_chart(barras("qtd", "Vendas", "qtd:Q", "d"), use_container_width=True)
+        st.altair_chart(barras("qtd", "Vendas", "qtd:Q", "d"), width="stretch")
     with col_valor:
         st.caption("Valor total (líquido de devoluções)")
-        st.altair_chart(barras("valor", "R$", "valor_txt:N", "~s"), use_container_width=True)
+        st.altair_chart(barras("valor", "R$", "valor_txt:N", "~s"), width="stretch")
 
 
 def _grafico_pizza_tipos(dados):
@@ -346,8 +346,8 @@ def _grafico_pizza_tipos(dados):
             order=alt.Order("qtd:Q", sort="descending"),
             tooltip=[alt.Tooltip("tipo:N", title="Tipo"), alt.Tooltip("qtd:Q", title="Peças vendidas")],
         )
-        .properties(height=300),
-        use_container_width=True,
+        .properties(height=260),
+        width="stretch",
     )
 
 
@@ -367,7 +367,7 @@ def _grafico_barras_tamanhos(dados):
         )
     )
     rotulos = barras.mark_text(dy=-8, color="#2B2320").encode(text="qtd:Q")
-    st.altair_chart((barras + rotulos).properties(height=300), use_container_width=True)
+    st.altair_chart((barras + rotulos).properties(height=260), width="stretch")
 
 
 # ----------------------------------------------------------------
@@ -393,22 +393,25 @@ def _aviso_cobrancas(hoje):
     resto = f" e mais {len(lista) - 4}" if len(lista) > 4 else ""
     texto = (
         f"⚠ Fornecedora(s) cobrando pagamento: {', '.join(partes)}{resto}. "
-        "Veja em Compras › Controle de pagamentos (peças); para pagar, aba Pagar fornecedoras."
+        "Veja em Compras › Cobranças; para pagar, Compras › Pagar fornecedoras."
     )
     (st.error if any(a["em_atraso"] for a in lista) else st.warning)(texto)
 
 
-def renderizar_painel():
+def renderizar_painel(titulo):
+    """Saudação, período, cartões e um gráfico (escolhido nos botões)."""
     hoje = hoje_brasil()
-    _aviso_cobrancas(hoje)
+    col_titulo, col_periodo = st.columns([3, 2], vertical_alignment="center")
+    col_titulo.title(titulo, anchor=False)
     primeiro_dia = hoje.replace(day=1)
     ultimo_dia = (primeiro_dia + timedelta(days=32)).replace(day=1) - timedelta(days=1)
 
-    periodo = st.date_input(
+    periodo = col_periodo.date_input(
         "Período", value=(primeiro_dia, ultimo_dia), format="DD/MM/YYYY", key="painel_periodo",
         help="Vale para vendas, margem, resultado, despesas e fornecedoras. "
              "Peças e capital em estoque mostram a posição de hoje.",
     )
+    _aviso_cobrancas(hoje)
     if not isinstance(periodo, (tuple, list)) or len(periodo) != 2:
         st.info("Selecione a data inicial e a final do período.")
         return
@@ -463,20 +466,18 @@ def renderizar_painel():
             "Parcelas de compras de peças pagas no período (inclui compras à vista, como bazar), "
             "já com o desconto do pagamento.")
 
-    st.divider()
-    st.subheader("Despesas e fornecedoras a pagar por dia")
-    _grafico_a_pagar_por_dia(dados, inicio, fim)
+    # um gráfico por vez: a página fica curta e a escolha é um clique
+    escolha = st.segmented_control(
+        "Gráfico", list(GRAFICOS), default=next(iter(GRAFICOS)), required=True, key="painel_grafico",
+        label_visibility="collapsed",
+    )
+    GRAFICOS[escolha](dados, inicio, fim)
 
-    st.subheader("Vendas por dia (líquidas de devoluções)")
-    _grafico_vendas_por_dia(dados, inicio, fim)
 
-    st.subheader("Vendas na loja × online")
-    _grafico_loja_online(dados)
-
-    col_pizza, col_barras = st.columns(2)
-    with col_pizza:
-        st.subheader("Tipos de peça mais vendidos")
-        _grafico_pizza_tipos(dados)
-    with col_barras:
-        st.subheader("Tamanhos mais vendidos")
-        _grafico_barras_tamanhos(dados)
+GRAFICOS = {
+    "Vendas por dia": _grafico_vendas_por_dia,
+    "A pagar por dia": _grafico_a_pagar_por_dia,
+    "Loja × online": lambda dados, inicio, fim: _grafico_loja_online(dados),
+    "Tipos mais vendidos": lambda dados, inicio, fim: _grafico_pizza_tipos(dados),
+    "Tamanhos mais vendidos": lambda dados, inicio, fim: _grafico_barras_tamanhos(dados),
+}

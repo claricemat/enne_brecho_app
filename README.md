@@ -21,15 +21,22 @@
 
 ## Estrutura
 
-- `app.py` — página inicial (painel): só monta a tela; o conteúdo está em `painel.py`
-- `painel.py` — dashboard: filtro de período, 10 cartões (estoque, vendas, margem, resultado, despesas e fornecedoras a pagar/pagas) e 4 gráficos (a pagar por dia, vendas por dia, tipos e tamanhos mais vendidos)
+- `app.py` — porta de entrada: login, menu lateral, abas abertas e a sub-janela ativa
+- `menu.py` — lista das janelas e sub-janelas do sistema. **Para criar, renomear ou mudar uma sub-janela de lugar, mexa aqui**
+- `navegacao.py` — barra principal, faixa de sub-janelas e abas no topo (cada aba aberta continua montada, por isso trocar de aba não perde o que foi digitado)
+- `estilo.py` — cores e aparência (rosa, creme e o verde do gatinho)
+- `telas/` — uma função por sub-janela. Nas telas use `return`, nunca `st.stop()`, que interromperia também as outras abas
+- `telas/inicio.py` — janela App ("Olá, nome!"); o conteúdo está em `painel.py`
+- `painel.py` — dashboard: filtro de período, 10 cartões (estoque, vendas, margem, resultado, despesas e fornecedoras a pagar/pagas) e um gráfico por vez, escolhido nos botões (a pagar por dia, vendas por dia, tipos e tamanhos mais vendidos)
 - `db.py` — conexão com o Postgres (Supabase) e função auxiliar `run_query`
-- `pages/1_Fornecedoras.py` — cadastro de fornecedoras
-- `pages/2_Compras.py` — registrar lote de compra (proposta aceita) e marcar pagamentos
-- `pages/3_Vendas.py` — registrar vendas (busca por código/ID, descrição ou marca; as peças marcadas ficam numa sacola que não se perde ao pesquisar outra peça) e abas "Cliente fiel (fiado)", "Entregas online" e "Devolução de peças"
-- `pages/5_Estoque.py` — estoque + sub-aba "Gerador de etiquetas"
-- `pages/6_Cadastros.py` — tipos de peça, tipos de compra, plano de contas (Grupo › Subgrupo › Analítico) e contas/caixa
-- `pages/8_Financeiro.py` — conciliação bancária (pré-conciliada com vendas, recebimentos do fiado, despesas e pagamentos de compras), importação de extrato OFX, caixa e lançamentos manuais, balancete e configurações (conta padrão por forma de pagamento, saldo inicial, lançamentos sem conta)
+- `telas/fornecedoras.py` — lista e cadastro de fornecedoras
+- `telas/compras.py` — compras, avaliações e pagamentos às fornecedoras
+- `telas/vendas.py` — registrar venda (com a sacola), histórico de vendas, cliente fiel (fiado), entregas online e devoluções
+- `exportacao_vendas.py` — exporta o histórico de vendas filtrado em xlsx (abas "Vendas" e "Peças vendidas")
+- `telas/estoque.py` — peças em estoque e gerador de etiquetas
+- `telas/cadastros.py` — tipos de peça, tipos de compra, contas/caixa e plano de contas (Grupo › Subgrupo › Analítico)
+- `telas/financeiro.py` — conciliação bancária, extrato, importação OFX, caixa, balancete, saldos e configurações
+- `telas/relatorio.py` — relatório, aberto pelo Financeiro
 - `etiquetas.py` — PDF das etiquetas 4 × 4 cm (uma por página ou grade em A4)
 - `plano.py` — funções do plano de contas (grupos, subgrupos, rótulos)
 - `ofx_parser.py` — leitor de arquivos OFX (versões 1 e 2)
@@ -41,8 +48,8 @@
 - `cobrancas.py` — cobranças das fornecedoras e o alerta de quem está cobrando (com parcela em aberto)
 - `controle_vendas.py` — formas de pagamento da venda (até duas por venda), fiado (cliente fiel: quem deve e pagamentos recebidos) e entregas das vendas online
 - `devolucoes.py` — devolução de peças vendidas (volta ao estoque e desconta da receita)
-- `pages/4_Despesas.py` — despesas à vista ou parceladas, lançadas numa conta analítica do plano de contas; a despesa paga registra de qual conta/caixa saiu e quando
-- `controle_pagamentos.py` — abas "Pagar fornecedoras" (baixa com desconto e formas de pagamento combinadas; junto com a alteração de vencimentos) e "Controle de pagamentos (peças)" (cartões, tabela filtrável, cobranças) da página de Compras
+- `telas/despesas.py` — nova despesa, pagar, pagamento parcial, histórico e excluir (à vista ou parceladas, numa conta analítica do plano de contas)
+- `controle_pagamentos.py` — sub-janelas "Pagar fornecedoras" (baixa com desconto e formas de pagamento combinadas; junto com a alteração de vencimentos) e "Controle de pagamentos (peças)" (cartões, tabela filtrável, cobranças) da página de Compras
 - `editar_compra.py` — editar uma compra já registrada (preço de venda das peças que estão no estoque)
 - `exportacao_compras.py` — exporta a tabela de compras em Excel e PDF
 - `pdf_avaliacao.py` — PDF com as duas propostas (A curto prazo / B longo prazo) enviado à fornecedora

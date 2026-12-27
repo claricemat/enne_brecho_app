@@ -54,7 +54,7 @@ def _tela_login():
             )
             usuario = st.text_input("Usuário")
             senha = st.text_input("Senha", type="password")
-            entrar = st.form_submit_button("Entrar", use_container_width=True)
+            entrar = st.form_submit_button("Entrar", width="stretch")
 
         if entrar:
             if _verificar_senha(usuario, senha):
@@ -76,11 +76,11 @@ def exigir_login():
 
 
 def botao_logout():
-    """Mostra quem está logado e um botão de sair, na sidebar (só aparece
-    depois que exigir_login() já liberou a página)."""
-    with st.sidebar:
+    """Mostra quem está logado e um botão de sair, no fim da barra principal (só
+    aparece depois que exigir_login() já liberou a página)."""
+    with st.container(key="nav_usuario", gap="small"):
         st.caption(f"Conectado como **{st.session_state.get('usuario', '')}**")
-        if st.button("Sair"):
-            st.session_state.autenticado = False
-            st.session_state.pop("usuario", None)
+        if st.button("Sair", icon=":material/logout:", key="nav_sair", type="tertiary"):
+            # limpa tudo: as abas abertas e o que estava digitado são de quem saiu
+            st.session_state.clear()
             st.rerun()

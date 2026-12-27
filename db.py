@@ -1,3 +1,4 @@
+import threading
 from contextlib import contextmanager
 
 import streamlit as st
@@ -27,19 +28,49 @@ def _sanitize(value):
     return value
 
 
+# conexão aproveitada por várias consultas da mesma execução (ver conexao_compartilhada)
+_local = threading.local()
+
+
+@contextmanager
+def conexao_compartilhada():
+    """Dentro deste bloco, os run_query usam uma conexão só, aberta na primeira
+    consulta e fechada no fim. Abrir conexão é a parte lenta de cada consulta;
+    assim, uma tela com várias consultas abre bem mais rápido. Cada run_query
+    continua sendo uma transação separada."""
+    if getattr(_local, "ativa", False):  # já está dentro de um bloco
+        yield
+        return
+    _local.ativa, _local.conn = True, None
+    try:
+        yield
+    finally:
+        conn, _local.conn, _local.ativa = _local.conn, None, False
+        if conn is not None:
+            conn.close()
+
+
+def _conectar():
+    """Retorna (conexão, se deve ser fechada depois da consulta)."""
+    if not getattr(_local, "ativa", False):
+        return psycopg2.connect(st.secrets["DATABASE_URL"]), True
+    if _local.conn is None or _local.conn.closed:
+        _local.conn = psycopg2.connect(st.secrets["DATABASE_URL"])
+    return _local.conn, False
+
+
 def run_query(sql, params=None, fetch=True):
     """Executa uma query parametrizada.
 
-    Abre uma conexão nova a cada chamada e fecha assim que termina — isso
-    evita acumular conexões penduradas no pooler do Supabase, que é o
-    padrão de uso recomendado pra esse tipo de pooler (conexões curtas e
-    isoladas, em vez de uma conexão presa a sessão inteira do navegador).
+    Usa conexões curtas: uma por chamada, ou uma por tela quando está dentro de
+    conexao_compartilhada(). Nunca fica presa à sessão inteira do navegador, o
+    que evita acumular conexões penduradas no pooler do Supabase.
 
     fetch=True  -> retorna as linhas (SELECT, ou INSERT ... RETURNING)
     fetch=False -> não retorna nada (INSERT/UPDATE/DELETE simples)
     """
     params = tuple(_sanitize(p) for p in params) if params else params
-    conn = psycopg2.connect(st.secrets["DATABASE_URL"])
+    conn, fechar = _conectar()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             _usar_fuso_brasil(cur)
@@ -48,10 +79,12 @@ def run_query(sql, params=None, fetch=True):
         conn.commit()
         return rows
     except Exception:
-        conn.rollback()
+        if not conn.closed:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        if fechar:
+            conn.close()
 
 
 @contextmanager

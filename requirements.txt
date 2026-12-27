@@ -1,4 +1,4 @@
-streamlit[pdf]>=1.49
+streamlit[pdf]>=1.69,<2
 psycopg2-binary>=2.9
 pandas>=2.0
 openpyxl>=3.1
