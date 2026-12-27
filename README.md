@@ -80,5 +80,5 @@ quem confirmou.
    comando, o `supabase/config.toml` já cuida disso: `supabase functions deploy robo-telegram`).
 3. Em Edge Functions → Secrets, cadastre `TELEGRAM_BOT_TOKEN`, `ANTHROPIC_API_KEY`,
    `TELEGRAM_GRUPO_ID` e `TELEGRAM_USUARIOS` (`id:nome,id:nome`). O comando `/id` no grupo mostra os
-   ids. `ANTHROPIC_MODEL` é opcional. **Nunca coloque essas chaves no código: o repositório é público.**
+   ids. `ANTHROPIC_MODEL` é opcional: o padrão é o `claude-haiku-5-5`, o mais barato. **Nunca coloque essas chaves no código: o repositório é público.**
 4. Abra o endereço da função no navegador: ela se liga ao Telegram e mostra se falta algum secret.

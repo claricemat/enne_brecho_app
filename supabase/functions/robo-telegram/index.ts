@@ -19,7 +19,7 @@ import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import postgres from "npm:postgres@3.4.7";
 
 const NOME_FUNCAO = "robo-telegram";
-const MODELO_PADRAO = "claude-opus-5-6";
+const MODELO_PADRAO = "claude-haiku-5-5"; // o mais barato; escolha da Clarice
 const TAMANHO_MAXIMO_ARQUIVO = 5 * 1024 * 1024;
 const MAX_OPCOES = 8;
 
@@ -213,7 +213,7 @@ async function lerComIA(sql: Json, texto: string, anexo: Json | null, anterior: 
     max_tokens: 8000,
     system: instrucoes(contas, planos),
     messages: [{ role: "user", content: [...(anexo ? [anexo] : []), { type: "text", text: pedido }] }],
-    output_config: { effort: "low", format: { type: "json_schema", schema: ESQUEMA } },
+    output_config: { effort: "medium", format: { type: "json_schema", schema: ESQUEMA } },
     // se o modelo recusar por engano, a própria API tenta outro (o Haiku não aceita este campo)
     ...(modelo.includes("haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
   } as Json) as Json;
