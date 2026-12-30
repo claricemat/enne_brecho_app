@@ -19,6 +19,7 @@ import streamlit as st
 from streamlit.errors import StreamlitAPIException
 
 import rascunhos
+import sessao
 from auth import botao_logout
 from db import conexao_compartilhada
 from estilo import LARGURA_BARRA, LARGURA_FAIXA
@@ -177,6 +178,11 @@ def _conteudo(tela):
 def renderizar(modulos):
     telas = {t.chave: t for m in modulos for t in m.telas}
     nav = _estado()
+    # depois de uma atualização do app, uma aba guardada pode não existir mais
+    nav["abertas"] = [c for c in nav["abertas"] if c in telas] or [INICIAL]
+    if nav["ativa"] not in nav["abertas"]:
+        nav["ativa"] = INICIAL
+    sessao.guardar_abas(nav)
     # aba aberta de novo: o rascunho salvo volta a preencher o formulário
     for chave in nav.pop("reabrir", []):
         rascunhos.reabrir(*telas[chave].rascunhos)

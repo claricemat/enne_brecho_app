@@ -2,6 +2,11 @@
 # o menu é o do próprio app (navegacao.py)
 showSidebarNavigation = false
 
+[server]
+# internet caiu ou o computador dormiu: por 30 minutos dá para reconectar e continuar
+# com tudo o que estava digitado (o padrão do Streamlit são só 2 minutos)
+disconnectedSessionTTL = 1800
+
 [theme]
 primaryColor = "#D6577A"
 backgroundColor = "#FFFBFA"

@@ -23,6 +23,7 @@
 
 - `app.py` — porta de entrada: login, menu lateral, abas abertas e a sub-janela ativa
 - `menu.py` — lista das janelas e sub-janelas do sistema. **Para criar, renomear ou mudar uma sub-janela de lugar, mexa aqui**
+- `sessao.py` — mantém o login e as abas abertas quando a página é recarregada, e refaz a conexão quando ela cai com a página parada
 - `navegacao.py` — barra principal, faixa de sub-janelas e abas no topo (cada aba aberta continua montada, por isso trocar de aba não perde o que foi digitado)
 - `estilo.py` — cores e aparência (rosa, creme e o verde do gatinho)
 - `telas/` — uma função por sub-janela. Nas telas use `return`, nunca `st.stop()`, que interromperia também as outras abas

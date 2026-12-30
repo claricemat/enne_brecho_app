@@ -1,6 +1,8 @@
 import bcrypt
 import streamlit as st
 
+import sessao
+
 _CSS_LOGIN = """
 <style>
 [data-testid="stSidebar"],
@@ -31,8 +33,18 @@ def _verificar_senha(usuario: str, senha: str) -> bool:
     return bcrypt.checkpw(senha.encode(), hash_armazenado.encode())
 
 
-def _tela_login():
-    st.markdown(_CSS_LOGIN, unsafe_allow_html=True)
+# Ao recarregar, o navegador leva um instante para dizer se já havia login. Até lá a
+# tela de login fica invisível, e aparece sozinha se a resposta demorar.
+_CSS_ESPERA = """
+<style>
+.stApp { animation: enne-espera 2.5s step-end; }
+@keyframes enne-espera { from { visibility: hidden; } to { visibility: visible; } }
+</style>
+"""
+
+
+def _tela_login(esperando=False):
+    st.markdown(_CSS_LOGIN + (_CSS_ESPERA if esperando else ""), unsafe_allow_html=True)
 
     col_esq, col_centro, col_dir = st.columns([1, 1.2, 1])
     with col_centro:
@@ -58,8 +70,7 @@ def _tela_login():
 
         if entrar:
             if _verificar_senha(usuario, senha):
-                st.session_state.autenticado = True
-                st.session_state.usuario = usuario
+                sessao.entrar(usuario)
                 st.rerun()
             else:
                 st.error("Usuário ou senha incorretos.")
@@ -70,9 +81,13 @@ def _tela_login():
 def exigir_login():
     """Mostra a tela de login (sem sidebar) e bloqueia o resto da página até
     autenticar. Chame isso logo no início de cada página, depois de aplicar_logo()."""
-    if st.session_state.get("autenticado"):
-        return
-    _tela_login()
+    if not st.session_state.get("autenticado"):
+        retomou = sessao.retomar()
+        if not retomou:
+            _tela_login(esperando=retomou is None)
+        st.rerun()
+    sessao.manter()
+    sessao.vigiar_conexao()
 
 
 def botao_logout():
@@ -81,6 +96,5 @@ def botao_logout():
     with st.container(key="nav_usuario", gap="small"):
         st.caption(f"Conectado como **{st.session_state.get('usuario', '')}**")
         if st.button("Sair", icon=":material/logout:", key="nav_sair", type="tertiary"):
-            # limpa tudo: as abas abertas e o que estava digitado são de quem saiu
-            st.session_state.clear()
+            sessao.sair()
             st.rerun()

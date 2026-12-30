@@ -27,6 +27,8 @@ _CSS = f"""
 /* ---------- página: aproveita melhor a altura ---------- */
 [data-testid="stHeader"] {{ height: 2.6rem; min-height: 2.6rem; background: transparent; }}
 [data-testid="stMainBlockContainer"] {{ padding: 2.6rem 2rem 2rem; max-width: 1500px; }}
+/* peça invisível que conversa com o navegador (sessao.py): não ocupa espaço */
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-sessao_"]) {{ position: absolute; height: 0; overflow: hidden; }}
 
 /* ---------- barra principal ---------- */
 [data-testid="stSidebarContent"] {{ position: relative; overflow: hidden; padding: 0; }}
